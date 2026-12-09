@@ -65,6 +65,8 @@ remote virtual models, and zero-output-token decision backends such as
 carrying prompt-defined feedback JSON instructions (`Instructions`), the
 untrusted serialized payload (`Input`), a matching JSON Schema (`Schema`), and
 structured questions (`Questions` + `Assemble`) for calibrated decision APIs.
+`NewRouter` requires both `action` and `task_id` in the feedback object. Use an
+empty `task_id` for `new` and `ignore`, and a listed task ID for `attach`.
 Built-in `pigo` configurations can be adapted directly via
 `PigoDecisionModel(def)` or `PigoModelDecisionModel(model, opts)` (which also
 accepts unregistered remote virtual `pigo.Model` definitions).

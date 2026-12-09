@@ -4705,3 +4705,12 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Reproduced the loss with incremental and terminal-only fixtures and replayed older history through the OpenAI and Codex writers. The pkg/pigo package tests and vet passed, along with focused replay tests under the race detector. Local source change only.
 
 - Release preparation for v0.23.3 updates the package version, example module and source release notes so ai-relay can consume the fix by tag.
+
+## 2026-12-09 — Gemini and superagent review fixes
+
+- Gemini Interactions requires a protocol terminal event, stops reading on completion, preserves exact function arguments, and decodes object-valued hosted tool deltas. Disabling parallel tool calls returns an error before transport.
+- Gemini Decisions respects tool choice and router system instructions, includes tool evidence in classification input, validates returned answer types and values, and retains reported usage on blocked or invalid classifications.
+- Task assessment budgets the serialized DecisionPrompt including Questions. Both assessment adapters reject missing workload for actions that require classification. DecisionModel shares cancellation and error handling with the stream-based assessor and preserves explicit DeepSeek thinking off. NewRouter uses both action and task_id for strict structured output, with an empty ID for new and ignore.
+- Google hosted tools are declared on individual models. GenerateContent records executable code and corresponding results across chunks, matching the optional execution ID. Latest aliases inherit catalog estimates and use the reported modelVersion for usage when a matching catalog entry is available. Explicit caller price overrides take precedence.
+- For the documented Flash price transition, the catalog selects rates at load time and GenerateContent usage uses the request start date with a UTC cutoff on 2027-01-01. The December standard rates per million input, output and cached input tokens are USD 0.75, 3.75 and 0.075. [Gemini 3.8 Flash pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash#pricing)
+- Verified on Windows with Go 1.26.4. The root module passed `go test -count=1 ./...`. The Google and decision regressions passed under the race detector, and `go vet ./pkg/pigo ./superagent` passed. Provider fixtures ran locally. Live provider behavior was outside this validation.

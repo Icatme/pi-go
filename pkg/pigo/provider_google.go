@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -27,13 +28,15 @@ type googleContent struct {
 }
 
 type googlePart struct {
-	Text             string                  `json:"text,omitempty"`
-	InlineData       *googleInlineData       `json:"inlineData,omitempty"`
-	FunctionCall     *googleFunctionCall     `json:"functionCall,omitempty"`
-	FunctionResponse *googleFunctionResponse `json:"functionResponse,omitempty"`
-	Thought          bool                    `json:"thought,omitempty"`
-	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
-	textPresent      bool
+	Text                string                  `json:"text,omitempty"`
+	InlineData          *googleInlineData       `json:"inlineData,omitempty"`
+	FunctionCall        *googleFunctionCall     `json:"functionCall,omitempty"`
+	FunctionResponse    *googleFunctionResponse `json:"functionResponse,omitempty"`
+	ExecutableCode      map[string]any          `json:"executableCode,omitempty"`
+	CodeExecutionResult map[string]any          `json:"codeExecutionResult,omitempty"`
+	Thought             bool                    `json:"thought,omitempty"`
+	ThoughtSignature    string                  `json:"thoughtSignature,omitempty"`
+	textPresent         bool
 }
 
 // Preserve the distinction between a signed empty-text part and a signature-only
@@ -152,6 +155,7 @@ type googlePromptFeedback struct {
 
 type googleStreamChunk struct {
 	PromptFeedback *googlePromptFeedback `json:"promptFeedback,omitempty"`
+	ModelVersion   string                `json:"modelVersion,omitempty"`
 	ResponseID     string                `json:"responseId,omitempty"`
 	Candidates     []googleCandidate     `json:"candidates,omitempty"`
 	UsageMetadata  *googleUsageMetadata  `json:"usageMetadata,omitempty"`
@@ -180,6 +184,7 @@ type googleStreamState struct {
 	CurrentBlock      any
 	CurrentBlockIndex int
 	ToolCallCounter   int
+	pendingCode       map[string][]int // Unmatched executions in wire order for each optional ID.
 }
 
 func streamGoogle(model Model, ctx Context, options ProviderStreamOptions) *AssistantMessageEventStream {
@@ -656,6 +661,9 @@ func processGoogleStreamEvent(data string, model Model, response *AssistantMessa
 	if strings.TrimSpace(chunk.ResponseID) != "" {
 		response.ResponseID = chunk.ResponseID
 	}
+	if chunk.ModelVersion != "" {
+		response.ResponseModel = chunk.ModelVersion
+	}
 	if chunk.UsageMetadata != nil {
 		if err := applyGoogleUsage(response, model, *chunk.UsageMetadata); err != nil {
 			return true, err
@@ -686,6 +694,10 @@ func processGoogleStreamEvent(data string, model Model, response *AssistantMessa
 
 	candidate := chunk.Candidates[0]
 	for _, part := range candidate.Content.Parts {
+		if part.ExecutableCode != nil || part.CodeExecutionResult != nil {
+			finishGoogleCurrentBlock(response, stream, state)
+			state.recordCodeExecution(response, part)
+		}
 		if part.FunctionCall != nil {
 			if state.CurrentBlock != nil {
 				finishGoogleCurrentBlock(response, stream, state)
@@ -757,6 +769,37 @@ func processGoogleStreamEvent(data string, model Model, response *AssistantMessa
 	return false, nil
 }
 
+func (state *googleStreamState) recordCodeExecution(response *AssistantMessage, part googlePart) {
+	if args := part.ExecutableCode; args != nil {
+		id, _ := args["id"].(string)
+		if state.pendingCode == nil {
+			state.pendingCode = make(map[string][]int)
+		}
+		state.pendingCode[id] = append(state.pendingCode[id], len(response.HostedToolExecutions))
+		response.HostedToolExecutions = append(response.HostedToolExecutions, HostedToolExecution{
+			ID: id, Type: HostedToolTypeCodeRunner, Name: string(HostedToolTypeCodeRunner),
+			ProviderToolName: "codeExecution", Arguments: args,
+		})
+	}
+	if result := part.CodeExecutionResult; result != nil {
+		id, _ := result["id"].(string)
+		pending := state.pendingCode[id]
+		if len(pending) == 0 {
+			response.HostedToolExecutions = append(response.HostedToolExecutions, HostedToolExecution{
+				ID: id, Type: HostedToolTypeCodeRunner, Name: string(HostedToolTypeCodeRunner),
+				ProviderToolName: "codeExecution", Result: result,
+			})
+			return
+		}
+		response.HostedToolExecutions[pending[0]].Result = result
+		if len(pending) == 1 {
+			delete(state.pendingCode, id)
+		} else {
+			state.pendingCode[id] = pending[1:]
+		}
+	}
+}
+
 func googleSameBlockType(block any, isThinking bool) bool {
 	switch block.(type) {
 	case *TextContent:
@@ -786,7 +829,7 @@ func finalizeGoogleResponse(model Model, response *AssistantMessage, stream *Ass
 	if response.StopReason == "" {
 		response.StopReason = StopReasonStop
 	}
-	response.Usage.Cost = CalculateCost(model, response.Usage)
+	response.Usage.Cost = googleUsageCost(model, response)
 	stream.push(AssistantMessageEvent{Type: AssistantMessageEventDone, Reason: response.StopReason, Message: *response})
 	stream.finish(*response)
 }
@@ -816,8 +859,33 @@ func applyGoogleUsage(response *AssistantMessage, model Model, usage googleUsage
 		TotalTokens: usage.TotalTokenCount,
 	}
 	response.UsageReported = true
-	response.Usage.Cost = CalculateCost(model, response.Usage)
+	response.Usage.Cost = googleUsageCost(model, response)
 	return nil
+}
+
+func googleUsageCost(model Model, response *AssistantMessage) UsageCost {
+	if model.Provider != "google" {
+		return CalculateCost(model, response.Usage)
+	}
+	catalog := resolveProviderModule("google").Models
+	entry, registered := catalog[model.ID]
+	// Preserve prices explicitly set by callers or their gateways.
+	if !registered || model.Cost != entry.Cost || !slices.Equal(model.CostTiers, entry.CostTiers) {
+		return CalculateCost(model, response.Usage)
+	}
+	if strings.HasSuffix(model.ID, "-latest") {
+		if resolved, ok := catalog[strings.TrimPrefix(response.ResponseModel, "models/")]; ok {
+			model = resolved
+		}
+	}
+	// A resident process can serve requests on both sides of the price change.
+	switch model.ID {
+	case "gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-flash-latest":
+		if !response.Timestamp.IsZero() {
+			model.Cost = googleFlashRates(response.Timestamp)
+		}
+	}
+	return CalculateCost(model, response.Usage)
 }
 
 func mapGoogleStopReason(reason string, content []ContentBlock) StopReason {

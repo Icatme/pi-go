@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGoogleSimpleTextStream(t *testing.T) {
@@ -308,5 +309,103 @@ func TestGoogleStreamSimpleViaRegistry(t *testing.T) {
 	result := stream.Result()
 	if result.StopReason != StopReasonStop {
 		t.Errorf("expected stop, got %q", result.StopReason)
+	}
+}
+
+func TestGoogleModelHostedToolCapabilities(t *testing.T) {
+	tools := []HostedTool{{Type: HostedToolTypeCodeRunner}, {Type: HostedToolTypeWebSearch}, {Type: HostedToolTypeFetch}}
+	for _, id := range []string{"gemma-4-31b-it", "gemma-4-26b-a4b-it", "gemini-decision-1", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest"} {
+		t.Run(id, func(t *testing.T) {
+			model := *GetModel("google", id)
+			snapshot, ok := LookupModelCapabilities("google", id)
+			if !ok {
+				t.Fatal("model missing")
+			}
+			wantTools := 3
+			if strings.HasPrefix(id, "gemma-") || model.API == "google-decisions" {
+				wantTools = 0
+			}
+			if len(snapshot.HostedTools) != wantTools || len(supportedHostedTools(model, tools)) != wantTools {
+				t.Fatalf("snapshot %v and request filtering must both allow %d tools", snapshot.HostedTools, wantTools)
+			}
+			if model.API == "google-generative-ai" {
+				request, err := buildGoogleRequest(model, Context{HostedTools: tools}, ProviderStreamOptions{})
+				if err != nil || len(request.Tools) != wantTools {
+					t.Fatalf("wire tools = %v, err = %v", request.Tools, err)
+				}
+			}
+			if model.API == "google-interactions" && snapshot.Capabilities.ParallelToolCalls != CapabilityUnsupported {
+				t.Fatalf("parallel tool control = %v", snapshot.Capabilities.ParallelToolCalls)
+			}
+		})
+	}
+}
+
+func TestGoogleFlashRatesAndCatalogAliases(t *testing.T) {
+	cutover := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if rates := googleFlashRates(cutover.Add(-time.Nanosecond)); rates != (UsageCost{Input: 0.75, Output: 3.75, CacheRead: 0.075}) {
+		t.Fatalf("introductory rates = %+v", rates)
+	}
+	if rates := googleFlashRates(cutover); rates != (UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15}) {
+		t.Fatalf("standard rates = %+v", rates)
+	}
+	flash := *GetModel("google", "gemini-flash-latest")
+	for _, at := range []time.Time{cutover.Add(-time.Nanosecond), cutover} {
+		response := AssistantMessage{Timestamp: at, ResponseModel: "gemini-3.8-flash", Usage: Usage{Input: 1_000_000}}
+		if got := googleUsageCost(flash, &response); got.Total != googleFlashRates(at).Input {
+			t.Fatalf("request starting %s used wrong rates: %+v", at, got)
+		}
+	}
+	for alias, target := range map[string]string{
+		"gemini-flash-latest":      "gemini-3.8-flash",
+		"gemini-flash-lite-latest": "gemini-3.5-flash-lite",
+		"gemini-pro-latest":        "gemini-3.1-pro-preview",
+	} {
+		m := GetModel("google", alias)
+		for _, usage := range []Usage{{Input: 1, Output: 1}, {Input: 200_001, CacheRead: 3}} {
+			want := CalculateCost(*GetModel("google", target), usage)
+			if got := CalculateCost(*m, usage); got.Total == 0 || got != want {
+				t.Errorf("alias %s cost = %+v, target %s = %+v", alias, got, target, want)
+			}
+		}
+	}
+}
+
+func TestGoogleGenerateContentCodeExecutionsAndServedModel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunks := []string{
+			`{"modelVersion":"gemini-3.5-flash-lite","candidates":[{"content":{"parts":[{"executableCode":{"id":"a","language":"PYTHON","code":"print(1)"}},{"executableCode":{"id":"b","language":"PYTHON","code":"print(2)"}}]}}]}`,
+			`{"candidates":[{"content":{"parts":[{"codeExecutionResult":{"id":"b","outcome":"OUTCOME_OK","output":"2"}},{"codeExecutionResult":{"id":"a","outcome":"OUTCOME_FAILED","output":"error"}},{"executableCode":{"language":"PYTHON","code":"print(3)"}},{"codeExecutionResult":{"outcome":"OUTCOME_OK","output":"3"}},{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":2,"totalTokenCount":10}}`,
+		}
+		for _, chunk := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", chunk)
+		}
+	}))
+	defer server.Close()
+
+	alias := *GetModel("google", "gemini-flash-latest")
+	alias.BaseURL = server.URL
+	result := Complete(alias, Context{Messages: []Message{UserMessage{Content: "Compute"}}, HostedTools: []HostedTool{{Type: HostedToolTypeCodeRunner}}}, ProviderStreamOptions{APIKey: "fixture"})
+	if result.StopReason != StopReasonStop || len(result.HostedToolExecutions) != 3 {
+		t.Fatalf("expected three hosted executions, got %+v", result)
+	}
+	for i, want := range []struct{ id, code, outcome, output string }{
+		{"a", "print(1)", "OUTCOME_FAILED", "error"},
+		{"b", "print(2)", "OUTCOME_OK", "2"},
+		{"", "print(3)", "OUTCOME_OK", "3"},
+	} {
+		exec := result.HostedToolExecutions[i]
+		if exec.Type != HostedToolTypeCodeRunner || exec.ID != want.id || exec.Arguments["code"] != want.code || exec.Result["outcome"] != want.outcome || exec.Result["output"] != want.output {
+			t.Fatalf("execution %d = %+v", i, exec)
+		}
+	}
+	served := GetModel("google", "gemini-3.5-flash-lite")
+	if result.ResponseModel != served.ID || result.Model != alias.ID || result.Usage.Cost != CalculateCost(*served, result.Usage) {
+		t.Fatalf("model identity or billed cost = %+v", result)
+	}
+	alias.Cost = UsageCost{Input: 7, Output: 21}
+	if got := googleUsageCost(alias, &result); got != CalculateCost(alias, result.Usage) {
+		t.Fatalf("gateway price override lost: %+v", got)
 	}
 }

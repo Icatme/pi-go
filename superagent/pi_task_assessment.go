@@ -86,53 +86,7 @@ func PiTaskAssessor(def agent.AgentDefinition, maxContextBytes int) (TaskAssesso
 		if stream == nil {
 			return assessment, fmt.Errorf("%w: missing model stream", ErrInvalidTaskAssessment)
 		}
-		closeStream := sync.OnceValue(stream.Close)
-		stopClosing := context.AfterFunc(ctx, func() { _ = closeStream() })
-		defer func() {
-			stopClosing()
-			err = errors.Join(err, closeStream(), ctx.Err())
-			if err != nil {
-				assessment = TaskAssessment{}
-			}
-		}()
-		events := stream.Events()
-		var eventErr error
-	consume:
-		for {
-			select {
-			case <-ctx.Done():
-				_ = closeStream()
-				break consume
-			case event, open := <-events:
-				if !open {
-					break consume
-				}
-				if event.Type == agent.AssistantEventError || event.Err != nil {
-					eventErr = event.Err
-					if eventErr == nil {
-						if event.Message.ErrorMessage != "" {
-							eventErr = fmt.Errorf("pi task assessor: model failure: %s", event.Message.ErrorMessage)
-						} else {
-							eventErr = errors.New("pi task assessor: model stream reported terminal error")
-						}
-					}
-					_ = closeStream()
-					break consume
-				}
-			}
-		}
-		message, err := stream.Wait()
-		err = errors.Join(ctx.Err(), eventErr, err)
-		if message.ErrorMessage != "" {
-			err = errors.Join(err, fmt.Errorf("pi task assessor: model failure: %s", message.ErrorMessage))
-		} else if err == nil && message.Role == agent.RoleAssistant {
-			switch message.StopReason {
-			case agent.StopReasonError:
-				err = errors.New("pi task assessor: assistant generation failed")
-			case agent.StopReasonAborted:
-				err = errors.New("pi task assessor: assistant generation aborted")
-			}
-		}
+		message, err := readDecisionStream(ctx, stream)
 		if err != nil {
 			return assessment, err
 		}
@@ -156,6 +110,53 @@ func PiTaskAssessor(def agent.AgentDefinition, maxContextBytes int) (TaskAssesso
 		}
 		return assessment, nil
 	}, nil
+}
+
+// readDecisionStream closes the stream on cancellation even if Wait is already
+// blocked. A successful final message cannot override an earlier event failure.
+func readDecisionStream(ctx context.Context, stream agent.AssistantStream) (agent.Message, error) {
+	closeStream := sync.OnceValue(stream.Close)
+	stopClosing := context.AfterFunc(ctx, func() { _ = closeStream() })
+
+	events := stream.Events()
+	var eventErr error
+consume:
+	for {
+		select {
+		case <-ctx.Done():
+			_ = closeStream()
+			break consume
+		case event, open := <-events:
+			if !open {
+				break consume
+			}
+			if event.Type == agent.AssistantEventError || event.Err != nil {
+				eventErr = event.Err
+				if eventErr == nil {
+					if event.Message.ErrorMessage != "" {
+						eventErr = errors.New(event.Message.ErrorMessage)
+					} else {
+						eventErr = errors.New("model stream reported terminal error")
+					}
+				}
+				_ = closeStream()
+				break consume
+			}
+		}
+	}
+	message, err := stream.Wait()
+	if message.ErrorMessage != "" {
+		err = errors.Join(err, errors.New(message.ErrorMessage))
+	} else if message.StopReason == agent.StopReasonError {
+		err = errors.Join(err, errors.New("assistant generation failed"))
+	} else if message.StopReason == agent.StopReasonAborted {
+		err = errors.Join(err, errors.New("assistant generation aborted"))
+	}
+	stopClosing()
+	if err = errors.Join(eventErr, err, closeStream(), ctx.Err()); err != nil {
+		return agent.Message{}, err
+	}
+	return message, nil
 }
 
 func validAssessmentIdentity(value string) bool {

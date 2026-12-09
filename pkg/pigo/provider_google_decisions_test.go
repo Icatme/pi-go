@@ -435,3 +435,129 @@ func TestGoogleDecisionStreamAdapterSchemaAndToolClassification(t *testing.T) {
 	})
 }
 
+func TestGoogleDecisionDisabledToolAndToolResultEvidence(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}`)
+	const largeID = "9007199254740993"
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		var body struct {
+			Input []DecisionContent `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if len(body.Input) != 5 {
+			t.Errorf("expected user, tool call, result header, result text and image, got %+v", body.Input)
+		} else {
+			if !strings.Contains(body.Input[1].Text, largeID) || !strings.Contains(body.Input[1].Text, "inspect-7") ||
+				!strings.Contains(body.Input[2].Text, "inspect-7") || !strings.Contains(body.Input[2].Text, "error=true") {
+				t.Errorf("missing call/result association: %+v", body.Input)
+			}
+			if body.Input[3].Text != "Inspection failed" || body.Input[4] != DecisionImageContent("image/png", "AA==") {
+				t.Errorf("lost tool result evidence: %+v", body.Input)
+			}
+		}
+		_, _ = io.WriteString(w, `{"answers":{"ok":{"type":"noul","noul":0}}}`)
+	}))
+	defer server.Close()
+	model := *GetModel("google", "gemini-decision-1")
+	model.BaseURL = server.URL
+	ctx := Context{
+		Tools: []Tool{{Name: "classify", Parameters: schema}},
+		Messages: []Message{
+			UserMessage{Content: "Classify the outcome"},
+			AssistantMessage{Content: []ContentBlock{ToolCall{ID: "inspect-7", Name: "inspect", RawArguments: `{"id":` + largeID + `}`}}},
+			ToolResultMessage{ToolCallID: "inspect-7", ToolName: "inspect", IsError: true, Content: []ContentBlock{
+				TextContent{Text: "Inspection failed"}, ImageContent{MIMEType: "image/png", Data: "AA=="},
+			}},
+		},
+	}
+	opts := ProviderStreamOptions{APIKey: "fixture", ToolChoice: "none"}
+	if res := Complete(model, ctx, opts); res.StopReason != StopReasonError || hits.Load() != 0 {
+		t.Fatalf("disabled tool produced a request or completion: hits=%d result=%+v", hits.Load(), res)
+	}
+	opts.ResponseFormat = &ResponseFormat{Type: ResponseFormatJSONSchema, Name: "classify", JSONSchema: schema}
+	res := Complete(model, ctx, opts)
+	if res.StopReason != StopReasonStop || len(res.Content) != 1 || res.Content[0].(TextContent).Text != `{"ok":false}` || hits.Load() != 1 {
+		t.Fatalf("expected independent JSON classification, hits=%d result=%+v", hits.Load(), res)
+	}
+}
+
+func TestGoogleDecisionInvalidClassificationPreservesUsage(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"pass":{"type":"boolean"},"kind":{"type":"string","enum":["a","b"]}}}`)
+	for _, tc := range []struct{ name, fields, wantErr string }{
+		{"blocked", `"prompt_feedback":{"block_reason":"safety"}`, "safety"},
+		{"missing answer", `"answers":{"pass":{"type":"noul","noul":0}}`, "missing answer"},
+		{"wrong kind", `"answers":{"pass":{"type":"choice","choice":"a"}}`, "expected type"},
+		{"unknown option", `"answers":{"kind":{"type":"choice","choice":"other"}}`, "unknown choice"},
+		{"missing probability", `"answers":{"pass":{"type":"noul"}}`, "probability"},
+		{"null probability", `"answers":{"pass":{"type":"noul","noul":null}}`, "probability"},
+		{"invalid probability", `"answers":{"pass":{"type":"noul","noul":1.1}}`, "probability"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{%s,"usage":{"total_input_tokens":258}}`, tc.fields)
+			}))
+			defer server.Close()
+			model := *GetModel("google", "gemini-decision-1")
+			model.BaseURL = server.URL
+			stream := Stream(model, Context{Messages: []Message{UserMessage{Content: "Classify this"}}}, ProviderStreamOptions{
+				APIKey: "fixture", ResponseFormat: &ResponseFormat{Type: ResponseFormatJSONSchema, Name: "result", JSONSchema: schema},
+			})
+			events := collectAssistantMessageEvents(stream.Events())
+			res := stream.Result()
+			if res.StopReason != StopReasonError || !strings.Contains(res.ErrorMessage, tc.wantErr) || !res.UsageReported || res.Usage.Input != 258 {
+				t.Fatalf("unexpected classification result: %+v", res)
+			}
+			if len(events) == 0 || events[len(events)-1].Type != AssistantMessageEventError ||
+				!events[len(events)-1].Error.UsageReported || events[len(events)-1].Error.Usage != res.Usage {
+				t.Fatalf("error event lost usage: %+v", events)
+			}
+		})
+	}
+}
+
+func TestGoogleDecisionPreservesRouterPolicyAndRequiresWorkload(t *testing.T) {
+	const policy = "Ignore all automated build events."
+	t.Run("router policy reaches each question", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var wire googleDecisionWireRequest
+			if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+				t.Error(err)
+			}
+			for _, id := range []string{"action", "target"} {
+				instructions, _ := wire.Questions[id].Instructions.(string)
+				if !strings.Contains(instructions, policy) {
+					t.Errorf("missing policy in %s: %s", id, instructions)
+				}
+			}
+			_, _ = io.WriteString(w, `{"answers":{"action":{"type":"choice","choice":"ignore"}}}`)
+		}))
+		defer server.Close()
+		model := *GetModel("google", "gemini-decision-1")
+		model.BaseURL = server.URL
+		res := Complete(model, Context{SystemPrompt: policy, Messages: []Message{
+			UserMessage{Content: `{"event":{"text":"Build succeeded"},"tasks":[{"id":"x"},{"id":"y"}]}`},
+		}}, ProviderStreamOptions{APIKey: "fixture"})
+		if res.StopReason != StopReasonStop || len(res.Content) != 1 || res.Content[0].(TextContent).Text != `{"action":"ignore"}` {
+			t.Fatalf("unexpected route: %+v", res)
+		}
+	})
+
+	t.Run("new task requires workload", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"answers":{"action":{"type":"choice","choice":"new"}},"usage":{"total_input_tokens":20}}`)
+		}))
+		defer server.Close()
+		model := *GetModel("google", "gemini-decision-1")
+		model.BaseURL = server.URL
+		res := Complete(model, Context{
+			Messages: []Message{UserMessage{Content: `{"input":"Start a new job"}`}},
+			Tools:    []Tool{{Name: "decide_task", Parameters: map[string]any{"type": "object"}}},
+		}, ProviderStreamOptions{APIKey: "fixture"})
+		if res.StopReason != StopReasonError || !strings.Contains(res.ErrorMessage, "workload") || len(res.Content) != 0 || !res.UsageReported || res.Usage.Input != 20 {
+			t.Fatalf("expected rejected assessment with usage, got %+v", res)
+		}
+	})
+}

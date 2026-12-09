@@ -140,7 +140,9 @@ type googleInteractionResource struct {
 type googleInteractionWireDelta struct {
 	Type      string                    `json:"type"`
 	Text      string                    `json:"text,omitempty"`
-	Arguments string                    `json:"arguments,omitempty"`
+	Arguments json.RawMessage           `json:"arguments,omitempty"`
+	Result    json.RawMessage           `json:"result,omitempty"`
+	IsError   *bool                     `json:"is_error,omitempty"`
 	Signature string                    `json:"signature,omitempty"`
 	Content   *googleInteractionContent `json:"content,omitempty"`
 }
@@ -160,11 +162,11 @@ type googleInteractionSSEEvent struct {
 }
 
 type googleInteractionStepState struct {
-	stepType       string
-	contentIndex   int
-	closed         bool
-	hasInitialArgs bool
-	rawArgs        strings.Builder
+	stepType     string
+	contentIndex int
+	closed       bool
+	hostedIndex  int
+	rawArgs      strings.Builder
 }
 
 type googleInteractionsStreamState struct {
@@ -172,7 +174,6 @@ type googleInteractionsStreamState struct {
 	hostedByCallID  map[string]int
 	toolCallCounter int
 	lastStatus      string
-	completed       bool
 }
 
 func newGoogleInteractionsStreamState() *googleInteractionsStreamState {
@@ -264,6 +265,9 @@ func buildGoogleInteractionsRequest(model Model, ctx Context, options ProviderSt
 	resolvedOptions, err := resolveGoogleProviderOptions(model, options)
 	if err != nil {
 		return googleInteractionsRequest{}, err
+	}
+	if resolvedOptions.ParallelToolCalls != nil && !*resolvedOptions.ParallelToolCalls {
+		return googleInteractionsRequest{}, fmt.Errorf("Google Interactions does not support disabling parallel tool calls")
 	}
 
 	compat, _ := model.Compat.(*GoogleInteractionsCompat)
@@ -715,22 +719,31 @@ func streamGoogleInteractionsSSE(
 		if err := processGoogleInteractionsJSONResponse(body, model, response, stream, state); err != nil {
 			return err
 		}
-		finalizeGoogleInteractionsResponse(model, response, stream, state)
+		finalizeGoogleInteractionsResponse(model, response, stream)
 		return nil
 	}
 
+	var terminal bool
 	if err := readSSEStream(httpResponse.Body, func(_ string, data string) (bool, error) {
-		if strings.TrimSpace(data) == "" || strings.TrimSpace(data) == "[DONE]" {
+		if strings.TrimSpace(data) == "[DONE]" {
+			return true, nil
+		}
+		if strings.TrimSpace(data) == "" {
 			return false, nil
 		}
 		if err := observeProviderStreamEvent(data, model, options); err != nil {
 			return false, err
 		}
-		return processGoogleInteractionsStreamEvent(data, model, response, stream, state)
+		var err error
+		terminal, err = processGoogleInteractionsStreamEvent(data, model, response, stream, state)
+		return terminal, err
 	}); err != nil {
 		return err
 	}
-	finalizeGoogleInteractionsResponse(model, response, stream, state)
+	if !terminal {
+		return withProviderFailure(fmt.Errorf("Google Interactions stream ended without a terminal event"), ProviderFailureStream, "missing_terminal")
+	}
+	finalizeGoogleInteractionsResponse(model, response, stream)
 	return nil
 }
 
@@ -791,15 +804,13 @@ func processGoogleInteractionsStreamEvent(
 		if event.Step == nil {
 			return false, nil
 		}
-		handleGoogleInteractionStepStart(event.Index, *event.Step, response, stream, state)
-		return false, nil
+		return false, handleGoogleInteractionStepStart(event.Index, *event.Step, response, stream, state)
 
 	case "step.delta":
 		if event.Delta == nil {
 			return false, nil
 		}
-		handleGoogleInteractionStepDelta(event.Index, *event.Delta, response, stream, state)
-		return false, nil
+		return false, handleGoogleInteractionStepDelta(event.Index, *event.Delta, response, stream, state)
 
 	case "step.stop":
 		finishGoogleInteractionStep(event.Index, response, stream, state)
@@ -811,13 +822,10 @@ func processGoogleInteractionsStreamEvent(
 		return false, nil
 
 	case "interaction.completed":
-		if event.Interaction != nil {
-			if err := applyGoogleInteractionCompleted(event.Interaction, model, response, stream, state); err != nil {
-				return true, err
-			}
+		if event.Interaction == nil {
+			return true, fmt.Errorf("Google interaction.completed is missing its interaction")
 		}
-		state.completed = true
-		return false, nil
+		return true, applyGoogleInteractionCompleted(event.Interaction, model, response, stream, state)
 
 	case "error":
 		msg := formatGoogleInteractionError(event.Error)
@@ -839,7 +847,7 @@ func handleGoogleInteractionStepStart(
 	response *AssistantMessage,
 	stream *AssistantMessageEventStream,
 	state *googleInteractionsStreamState,
-) {
+) error {
 	switch step.Type {
 	case "thought":
 		contentIndex := len(response.Content)
@@ -902,10 +910,11 @@ func handleGoogleInteractionStepStart(
 		id := googleInteractionToolCallID(step.ID, step.Name, state)
 		rawArgs := strings.TrimSpace(string(step.Arguments))
 		var parsedArgs map[string]any
-		hasInitialArgs := false
 		if rawArgs != "" && rawArgs != "null" {
-			if err := json.Unmarshal(step.Arguments, &parsedArgs); err == nil && parsedArgs != nil {
-				hasInitialArgs = true
+			var err error
+			parsedArgs, err = decodeGoogleInteractionArguments(rawArgs)
+			if err != nil {
+				return err
 			}
 		}
 		toolCall := ToolCall{
@@ -916,16 +925,17 @@ func handleGoogleInteractionStepStart(
 		}
 		response.Content = append(response.Content, toolCall)
 		state.steps[index] = &googleInteractionStepState{
-			stepType:       "function_call",
-			contentIndex:   contentIndex,
-			hasInitialArgs: hasInitialArgs,
+			stepType:     "function_call",
+			contentIndex: contentIndex,
 		}
 		stream.push(AssistantMessageEvent{
 			Type:         AssistantMessageEventToolCallStart,
 			ContentIndex: contentIndex,
 			Partial:      cloneAssistantMessage(*response),
 		})
-		if hasInitialArgs {
+		// An empty object on step.start can be a placeholder for arguments_delta.
+		// Emit it at step.stop only if no fragments followed.
+		if len(parsedArgs) > 0 {
 			stream.push(AssistantMessageEvent{
 				Type:         AssistantMessageEventToolCallDelta,
 				ContentIndex: contentIndex,
@@ -946,31 +956,27 @@ func handleGoogleInteractionStepStart(
 		}
 		idx := len(response.HostedToolExecutions)
 		response.HostedToolExecutions = append(response.HostedToolExecutions, exec)
+		state.steps[index] = &googleInteractionStepState{stepType: step.Type, hostedIndex: idx}
 		if step.ID != "" {
 			state.hostedByCallID[step.ID] = idx
 		}
 
 	case "google_search_result", "url_context_result", "code_execution_result":
-		resultObj := decodeJSONObjectOrWrap(step.Result)
-		if step.IsError != nil && *step.IsError {
-			if resultObj == nil {
-				resultObj = map[string]any{}
-			}
-			resultObj["is_error"] = true
-		}
-		if idx, ok := state.hostedByCallID[step.CallID]; ok && idx >= 0 && idx < len(response.HostedToolExecutions) {
-			response.HostedToolExecutions[idx].Result = resultObj
-		} else {
+		idx, ok := state.hostedByCallID[step.CallID]
+		if !ok {
+			idx = len(response.HostedToolExecutions)
 			toolType, providerName := mapGoogleInteractionHostedResultType(step.Type)
 			response.HostedToolExecutions = append(response.HostedToolExecutions, HostedToolExecution{
 				ID:               step.CallID,
 				Type:             toolType,
 				Name:             string(toolType),
 				ProviderToolName: providerName,
-				Result:           resultObj,
 			})
 		}
+		state.steps[index] = &googleInteractionStepState{stepType: step.Type, hostedIndex: idx}
+		applyGoogleInteractionHostedResult(&response.HostedToolExecutions[idx], step.Result, step.IsError)
 	}
+	return nil
 }
 
 func handleGoogleInteractionStepDelta(
@@ -979,15 +985,17 @@ func handleGoogleInteractionStepDelta(
 	response *AssistantMessage,
 	stream *AssistantMessageEventStream,
 	state *googleInteractionsStreamState,
-) {
+) error {
 	switch delta.Type {
 	case "text":
 		if delta.Text == "" {
-			return
+			return nil
 		}
 		stepState, ok := state.steps[index]
 		if !ok || stepState.stepType != "model_output" || stepState.closed {
-			handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "model_output"}, response, stream, state)
+			if err := handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "model_output"}, response, stream, state); err != nil {
+				return err
+			}
 			stepState = state.steps[index]
 		}
 		text := response.Content[stepState.contentIndex].(TextContent)
@@ -1002,11 +1010,13 @@ func handleGoogleInteractionStepDelta(
 
 	case "thought_summary":
 		if delta.Content == nil || delta.Content.Type != "text" || delta.Content.Text == "" {
-			return
+			return nil
 		}
 		stepState, ok := state.steps[index]
 		if !ok || stepState.stepType != "thought" || stepState.closed {
-			handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "thought"}, response, stream, state)
+			if err := handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "thought"}, response, stream, state); err != nil {
+				return err
+			}
 			stepState = state.steps[index]
 		}
 		thinking := response.Content[stepState.contentIndex].(ThinkingContent)
@@ -1022,11 +1032,13 @@ func handleGoogleInteractionStepDelta(
 
 	case "thought_signature":
 		if delta.Signature == "" {
-			return
+			return nil
 		}
 		stepState, ok := state.steps[index]
 		if !ok || stepState.stepType != "thought" || stepState.closed {
-			handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "thought"}, response, stream, state)
+			if err := handleGoogleInteractionStepStart(index, googleInteractionWireStep{Type: "thought"}, response, stream, state); err != nil {
+				return err
+			}
 			stepState = state.steps[index]
 		}
 		thinking := response.Content[stepState.contentIndex].(ThinkingContent)
@@ -1035,27 +1047,95 @@ func handleGoogleInteractionStepDelta(
 		response.Content[stepState.contentIndex] = thinking
 
 	case "arguments_delta":
-		if delta.Arguments == "" {
-			return
-		}
 		stepState, ok := state.steps[index]
 		if !ok || stepState.stepType != "function_call" || stepState.closed {
-			return
+			return fmt.Errorf("Google arguments_delta has no open function call at step %d", index)
 		}
-		stepState.rawArgs.WriteString(delta.Arguments)
-		raw := stepState.rawArgs.String()
+		var fragment string
+		if err := json.Unmarshal(delta.Arguments, &fragment); err != nil {
+			return err
+		}
+		if fragment == "" {
+			return nil
+		}
 		toolCall := response.Content[stepState.contentIndex].(ToolCall)
+		if stepState.rawArgs.Len() == 0 && len(toolCall.Arguments) != 0 {
+			return fmt.Errorf("Google function call has both complete arguments and streamed arguments")
+		}
+		stepState.rawArgs.WriteString(fragment)
+		raw := stepState.rawArgs.String()
 		toolCall.RawArguments = raw
-		toolCall.Arguments = parseStreamingJSONObject(raw)
+		// A fragment may end inside a JSON token. Only the final object is required to parse.
+		toolCall.Arguments, _ = decodeGoogleInteractionArguments(raw)
 		response.Content[stepState.contentIndex] = toolCall
 		stream.push(AssistantMessageEvent{
 			Type:         AssistantMessageEventToolCallDelta,
 			ContentIndex: stepState.contentIndex,
-			Delta:        delta.Arguments,
+			Delta:        fragment,
 			ToolCall:     toolCall,
 			Partial:      cloneAssistantMessage(*response),
 		})
+	case "google_search_call", "url_context_call", "code_execution_call",
+		"google_search_result", "url_context_result", "code_execution_result":
+		stepState := state.steps[index]
+		if stepState == nil || stepState.stepType != delta.Type || stepState.closed {
+			return fmt.Errorf("Google %s delta has no matching open step %d", delta.Type, index)
+		}
+		exec := &response.HostedToolExecutions[stepState.hostedIndex]
+		if strings.HasSuffix(delta.Type, "_call") {
+			exec.Arguments = mergeGoogleInteractionHostedDelta(exec.Arguments, decodeJSONObjectOrWrap(delta.Arguments))
+		} else {
+			applyGoogleInteractionHostedResult(exec, delta.Result, delta.IsError)
+		}
 	}
+	return nil
+}
+
+func decodeGoogleInteractionArguments(raw string) (map[string]any, error) {
+	raw = strings.Trim(raw, " \n\r\t")
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	var args map[string]any
+	if err := decoder.Decode(&args); err != nil {
+		return nil, err
+	}
+	if args == nil || decoder.InputOffset() != int64(len(raw)) {
+		return nil, fmt.Errorf("Google function call arguments must be a single JSON object")
+	}
+	return args, nil
+}
+
+func applyGoogleInteractionHostedResult(exec *HostedToolExecution, raw json.RawMessage, isError *bool) {
+	change := decodeJSONObjectOrWrap(raw)
+	if isError != nil {
+		if change == nil {
+			change = make(map[string]any)
+		}
+		change["is_error"] = *isError
+	}
+	exec.Result = mergeGoogleInteractionHostedDelta(exec.Result, change)
+}
+
+// Search queries, URLs, and search/fetch results arrive as lists. Code and
+// execution output arrive as strings. Other fields, such as language, are scalar metadata.
+func mergeGoogleInteractionHostedDelta(current, change map[string]any) map[string]any {
+	if current == nil {
+		return change
+	}
+	for key, value := range change {
+		switch v := value.(type) {
+		case []any:
+			prev, _ := current[key].([]any)
+			value = append(prev, v...)
+		case string:
+			if key == "code" || key == "value" {
+				prev, _ := current[key].(string)
+				value = prev + v
+			}
+		}
+		current[key] = value
+	}
+	return current
 }
 
 func finishGoogleInteractionStep(
@@ -1089,19 +1169,20 @@ func finishGoogleInteractionStep(
 		})
 	case "function_call":
 		toolCall := response.Content[stepState.contentIndex].(ToolCall)
-		if stepState.rawArgs.Len() > 0 {
-			raw := stepState.rawArgs.String()
-			toolCall.RawArguments = raw
-			var parsed map[string]any
-			if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
-				toolCall.Arguments = parsed
-			} else {
-				toolCall.Arguments = parseStreamingJSONObject(raw)
+		if stepState.rawArgs.Len() == 0 && len(toolCall.Arguments) == 0 {
+			// No streamed arguments followed the empty placeholder.
+			toolCall.Arguments = map[string]any{}
+			if toolCall.RawArguments == "" || toolCall.RawArguments == "null" {
+				toolCall.RawArguments = "{}"
 			}
 			response.Content[stepState.contentIndex] = toolCall
-		} else if !stepState.hasInitialArgs && toolCall.Arguments == nil {
-			toolCall.Arguments = map[string]any{}
-			response.Content[stepState.contentIndex] = toolCall
+			stream.push(AssistantMessageEvent{
+				Type:         AssistantMessageEventToolCallDelta,
+				ContentIndex: stepState.contentIndex,
+				Delta:        toolCall.RawArguments,
+				ToolCall:     toolCall,
+				Partial:      cloneAssistantMessage(*response),
+			})
 		}
 		stream.push(AssistantMessageEvent{
 			Type:         AssistantMessageEventToolCallEnd,
@@ -1140,14 +1221,16 @@ func applyGoogleInteractionCompleted(
 	if strings.TrimSpace(interaction.ID) != "" {
 		response.ResponseID = interaction.ID
 	}
-	if len(interaction.Steps) > 0 && len(response.Content) == 0 && len(state.steps) == 0 {
-		for idx, step := range interaction.Steps {
-			handleGoogleInteractionStepStart(idx, step, response, stream, state)
-			finishGoogleInteractionStep(idx, response, stream, state)
+	for idx, step := range interaction.Steps {
+		if _, streamed := state.steps[idx]; streamed {
+			continue
 		}
-	} else {
-		finishAllGoogleInteractionSteps(response, stream, state)
+		if err := handleGoogleInteractionStepStart(idx, step, response, stream, state); err != nil {
+			return err
+		}
+		finishGoogleInteractionStep(idx, response, stream, state)
 	}
+	finishAllGoogleInteractionSteps(response, stream, state)
 
 	if interaction.Usage != nil {
 		if err := applyGoogleInteractionsUsage(response, model, *interaction.Usage); err != nil {
@@ -1157,14 +1240,21 @@ func applyGoogleInteractionCompleted(
 
 	if interaction.Status != "" {
 		state.lastStatus = interaction.Status
-		response.StopReason = mapGoogleInteractionsStopReason(interaction.Status, response.Content)
-		if response.StopReason == StopReasonError && response.ErrorMessage == "" {
-			if len(interaction.Errors) > 0 {
-				response.ErrorMessage = formatGoogleInteractionError(&interaction.Errors[0])
+	}
+	response.StopReason = mapGoogleInteractionsStopReason(state.lastStatus, response.Content)
+	if response.StopReason == StopReasonToolUse {
+		for _, block := range response.Content {
+			if call, ok := block.(ToolCall); ok && call.Arguments == nil {
+				return fmt.Errorf("incomplete or invalid Google function call arguments for %q", call.Name)
 			}
-			if response.ErrorMessage == "" {
-				response.ErrorMessage = fmt.Sprintf("Google interaction stopped with status %q", interaction.Status)
-			}
+		}
+	}
+	if response.StopReason == StopReasonError && response.ErrorMessage == "" {
+		if len(interaction.Errors) > 0 {
+			response.ErrorMessage = formatGoogleInteractionError(&interaction.Errors[0])
+		}
+		if response.ErrorMessage == "" {
+			response.ErrorMessage = fmt.Sprintf("Google interaction stopped with status %q", state.lastStatus)
 		}
 	}
 	return nil
@@ -1174,24 +1264,7 @@ func finalizeGoogleInteractionsResponse(
 	model Model,
 	response *AssistantMessage,
 	stream *AssistantMessageEventStream,
-	state *googleInteractionsStreamState,
 ) {
-	finishAllGoogleInteractionSteps(response, stream, state)
-	if response.StopReason == "" || (!state.completed && response.StopReason == StopReasonStop && state.lastStatus != "") {
-		if state.lastStatus != "" {
-			response.StopReason = mapGoogleInteractionsStopReason(state.lastStatus, response.Content)
-		} else {
-			response.StopReason = mapGoogleInteractionsStopReason("completed", response.Content)
-		}
-	}
-	if response.StopReason == StopReasonStop {
-		for _, block := range response.Content {
-			if _, ok := block.(ToolCall); ok {
-				response.StopReason = StopReasonToolUse
-				break
-			}
-		}
-	}
 	response.Usage.Cost = CalculateCost(model, response.Usage)
 	stream.push(AssistantMessageEvent{Type: AssistantMessageEventDone, Reason: response.StopReason, Message: *response})
 	stream.finish(*response)

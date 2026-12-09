@@ -224,7 +224,7 @@ func TestOpenAIResponsesKeepsSamplingModelScoped(t *testing.T) {
 		{api: "deepseek-chat-completions", wantTemp: CapabilitySupported, wantTopP: CapabilityUnsupported, wantParallel: CapabilityUnsupported},
 		{api: "google-decisions", wantTemp: CapabilityUnsupported, wantTopP: CapabilityUnsupported, wantParallel: CapabilityUnsupported},
 		{api: "google-generative-ai", wantTemp: CapabilitySupported, wantTopP: CapabilityUnsupported, wantParallel: CapabilityUnsupported},
-		{api: "google-interactions", wantTemp: CapabilitySupported, wantTopP: CapabilitySupported, wantParallel: CapabilitySupported},
+		{api: "google-interactions", wantTemp: CapabilitySupported, wantTopP: CapabilitySupported, wantParallel: CapabilityUnsupported},
 		{api: "mistral-conversations", wantTemp: CapabilitySupported, wantTopP: CapabilityUnsupported, wantParallel: CapabilityUnsupported},
 	}
 

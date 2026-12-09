@@ -253,9 +253,9 @@ type googleDecisionWireUsage struct {
 }
 
 type googleDecisionWireResponse struct {
-	Answers        map[string]DecisionAnswer `json:"answers,omitempty"`
-	PromptFeedback *DecisionPromptFeedback   `json:"prompt_feedback,omitempty"`
-	Usage          *googleDecisionWireUsage  `json:"usage,omitempty"`
+	Answers        map[string]json.RawMessage `json:"answers,omitempty"`
+	PromptFeedback *DecisionPromptFeedback    `json:"prompt_feedback,omitempty"`
+	Usage          *googleDecisionWireUsage   `json:"usage,omitempty"`
 }
 
 // Validate checks request constraints locally before issuing an HTTP call.
@@ -485,6 +485,8 @@ func CreateDecision(ctx context.Context, req DecisionRequest, opts DecisionOptio
 
 // CreateDecisionWithModel evaluates calibrated decision questions using the
 // provided model metadata (BaseURL, Provider, Cost, Headers).
+// If the provider reports usage but its answers cannot be decoded, the
+// returned response contains that usage alongside the error.
 func CreateDecisionWithModel(ctx context.Context, model Model, req DecisionRequest, opts DecisionOptions) (*DecisionResponse, error) {
 	if model.Provider == "" {
 		model.Provider = "google"
@@ -581,7 +583,6 @@ func CreateDecisionWithModel(ctx context.Context, model Model, req DecisionReque
 
 	result := &DecisionResponse{
 		Model:          wireReq.Model,
-		Answers:        wireRes.Answers,
 		PromptFeedback: wireRes.PromptFeedback,
 	}
 	if wireRes.Usage != nil {
@@ -589,7 +590,56 @@ func CreateDecisionWithModel(ctx context.Context, model Model, req DecisionReque
 			return nil, err
 		}
 	}
+	if wireRes.PromptFeedback != nil && strings.TrimSpace(wireRes.PromptFeedback.BlockReason) != "" {
+		return result, nil
+	}
+	answers := make(map[string]DecisionAnswer, len(wireRes.Answers))
+	for id, raw := range wireRes.Answers {
+		question, ok := req.Questions[id]
+		if !ok {
+			return result, withProviderFailure(fmt.Errorf("google-decisions: answer to unknown question %q", id), ProviderFailureParse, "invalid_answer")
+		}
+		answer, err := decodeGoogleDecisionAnswer(raw, question)
+		if err != nil {
+			return result, withProviderFailure(fmt.Errorf("google-decisions: answer %q: %w", id, err), ProviderFailureParse, "invalid_answer")
+		}
+		answers[id] = answer
+	}
+	result.Answers = answers
 	return result, nil
+}
+
+func decodeGoogleDecisionAnswer(raw json.RawMessage, question DecisionQuestion) (DecisionAnswer, error) {
+	// A missing or null scalar must not turn into a valid zero-valued answer.
+	var wire struct {
+		DecisionAnswer
+		Noul  *float64 `json:"noul"`
+		Score *float64 `json:"score"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return DecisionAnswer{}, err
+	}
+	if wire.Type != question.Type {
+		return DecisionAnswer{}, fmt.Errorf("expected type %q, got %q", question.Type, wire.Type)
+	}
+	answer := wire.DecisionAnswer
+	switch question.Type {
+	case DecisionQuestionTypeNoul:
+		if wire.Noul == nil || *wire.Noul < 0 || *wire.Noul > 1 {
+			return DecisionAnswer{}, errors.New("noul probability must be a number between 0 and 1")
+		}
+		answer.Noul = *wire.Noul
+	case DecisionQuestionTypeChoice:
+		if _, ok := question.ChoiceCriteria[answer.Choice]; !ok {
+			return DecisionAnswer{}, fmt.Errorf("unknown choice %q", answer.Choice)
+		}
+	case DecisionQuestionTypeScore:
+		if wire.Score == nil || *wire.Score < 0 || *wire.Score > float64(len(question.ScoreCriteria)-1) {
+			return DecisionAnswer{}, errors.New("score must be a number within the rubric range")
+		}
+		answer.Score = *wire.Score
+	}
+	return answer, nil
 }
 
 func applyGoogleDecisionUsage(result *DecisionResponse, model Model, usage googleDecisionWireUsage) error {

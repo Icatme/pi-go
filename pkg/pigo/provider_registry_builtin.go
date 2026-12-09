@@ -1,5 +1,7 @@
 package pigo
 
+import "time"
+
 func init() {
 	registerBuiltInModules()
 }
@@ -111,7 +113,7 @@ func newGoogleInteractionsAPIModule() APIModule {
 			ToolChoice:        CapabilitySupported,
 			Temperature:       CapabilitySupported,
 			TopP:              CapabilitySupported,
-			ParallelToolCalls: CapabilitySupported,
+			ParallelToolCalls: CapabilityUnsupported,
 		},
 	}
 }
@@ -343,9 +345,20 @@ func geminiLowToHighThinkingLevelMap() ThinkingLevelMap {
 	}
 }
 
+// Google publishes standard Flash rates per million tokens with a scheduled price change.
+// https://aistudio.google.com/docs/models/gemini-3.8-flash#pricing
+func googleFlashRates(at time.Time) UsageCost {
+	if at.Before(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		return UsageCost{Input: 0.75, Output: 3.75, CacheRead: 0.075}
+	}
+	return UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15}
+}
+
 func newGoogleProviderModule() ProviderModule {
+	geminiTools := HostedToolCapabilities{WebSearch: true, Fetch: true, CodeRunner: true}
+	flashRates := googleFlashRates(time.Now())
 	supportsMidConvoSystemMessages := true
-	return ProviderModule{
+	module := ProviderModule{
 		Provider: "google",
 		Auth: ProviderAuth{
 			EnvAPIKeyName: "GOOGLE_API_KEY",
@@ -359,11 +372,6 @@ func newGoogleProviderModule() ProviderModule {
 			SupportsJSONOutput: true,
 			SupportsJSONSchema: true,
 			SupportsToolChoice: true,
-			HostedTools: HostedToolCapabilities{
-				WebSearch:  true,
-				Fetch:      true,
-				CodeRunner: true,
-			},
 		},
 		BuildOptions:     buildGoogleProviderStreamOptions,
 		NormalizeOptions: normalizeGoogleProviderStreamOptions,
@@ -388,6 +396,7 @@ func newGoogleProviderModule() ProviderModule {
 				ThinkingLevelMap: gemini4XHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
 				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.075},
 				ContextWindow:    1048576,
@@ -402,6 +411,7 @@ func newGoogleProviderModule() ProviderModule {
 				ThinkingLevelMap: gemini4XHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
 				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 3, Output: 15, CacheRead: 0.15},
 				ContextWindow:    1048576,
@@ -416,6 +426,7 @@ func newGoogleProviderModule() ProviderModule {
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
 				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 4, Output: 20, CacheRead: 0.2},
 				ContextWindow:    1048576,
@@ -430,6 +441,7 @@ func newGoogleProviderModule() ProviderModule {
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
 				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 4, Output: 20, CacheRead: 0.2},
 				ContextWindow:    1048576,
@@ -443,8 +455,9 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
-				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				Cost:             flashRates,
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -455,8 +468,9 @@ func newGoogleProviderModule() ProviderModule {
 				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
 				Reasoning:        true,
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
-				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				Cost:             flashRates,
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -468,8 +482,9 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
-				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				Cost:             flashRates,
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -480,8 +495,9 @@ func newGoogleProviderModule() ProviderModule {
 				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
 				Reasoning:        true,
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
-				Cost:             UsageCost{Input: 1.5, Output: 9, CacheRead: 0.15},
+				Cost:             flashRates,
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -493,6 +509,7 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMinimal},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 0.3, Output: 2.5, CacheRead: 0.03},
 				ContextWindow:    1048576,
@@ -506,8 +523,10 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 2, Output: 12, CacheRead: 0.2},
+				CostTiers:        []ModelCostTier{{InputTokensAbove: 200000, Rates: UsageCost{Input: 4, Output: 18, CacheRead: 0.4}}},
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -519,6 +538,7 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMinimal},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 0.25, Output: 1.5, CacheRead: 0.03},
 				ContextWindow:    1048576,
@@ -532,41 +552,9 @@ func newGoogleProviderModule() ProviderModule {
 				Reasoning:        true,
 				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
 				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 0.5, Output: 3, CacheRead: 0.05},
-				ContextWindow:    1048576,
-				MaxTokens:        65536,
-			},
-			"gemini-pro-latest": {
-				ID:               "gemini-pro-latest",
-				Name:             "Gemini Pro (latest)",
-				API:              "google-generative-ai",
-				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
-				Reasoning:        true,
-				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
-				Input:            []InputType{InputText, InputImage},
-				ContextWindow:    1048576,
-				MaxTokens:        65536,
-			},
-			"gemini-flash-latest": {
-				ID:               "gemini-flash-latest",
-				Name:             "Gemini Flash (latest)",
-				API:              "google-generative-ai",
-				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
-				Reasoning:        true,
-				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
-				Input:            []InputType{InputText, InputImage},
-				ContextWindow:    1048576,
-				MaxTokens:        65536,
-			},
-			"gemini-flash-lite-latest": {
-				ID:               "gemini-flash-lite-latest",
-				Name:             "Gemini Flash Lite (latest)",
-				API:              "google-generative-ai",
-				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
-				Reasoning:        true,
-				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
-				Input:            []InputType{InputText, InputImage},
 				ContextWindow:    1048576,
 				MaxTokens:        65536,
 			},
@@ -597,6 +585,7 @@ func newGoogleProviderModule() ProviderModule {
 				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
 				Reasoning:        true,
 				ThinkingLevelMap: ThinkingLevelMap{ModelThinkingLevelOff: ""},
+				HostedTools:      geminiTools,
 				Input:            []InputType{InputText, InputImage},
 				Cost:             UsageCost{Input: 1.25, Output: 10, CacheRead: 0.3125},
 				ContextWindow:    1048576,
@@ -608,6 +597,7 @@ func newGoogleProviderModule() ProviderModule {
 				API:           "google-generative-ai",
 				BaseURL:       "https://generativelanguage.googleapis.com/v1beta",
 				Reasoning:     true,
+				HostedTools:   geminiTools,
 				Input:         []InputType{InputText, InputImage},
 				Cost:          UsageCost{Input: 0.3, Output: 2.5, CacheRead: 0.03},
 				ContextWindow: 1048576,
@@ -619,6 +609,7 @@ func newGoogleProviderModule() ProviderModule {
 				API:           "google-generative-ai",
 				BaseURL:       "https://generativelanguage.googleapis.com/v1beta",
 				Reasoning:     true,
+				HostedTools:   geminiTools,
 				Input:         []InputType{InputText, InputImage},
 				Cost:          UsageCost{Input: 0.1, Output: 0.4, CacheRead: 0.025},
 				ContextWindow: 1048576,
@@ -648,6 +639,18 @@ func newGoogleProviderModule() ProviderModule {
 			},
 		},
 	}
+
+	// Keep alias estimates and tool support tied to their catalog targets.
+	for _, alias := range []struct{ id, name, target string }{
+		{"gemini-pro-latest", "Gemini Pro (latest)", "gemini-3.1-pro-preview"},
+		{"gemini-flash-latest", "Gemini Flash (latest)", "gemini-3.8-flash"},
+		{"gemini-flash-lite-latest", "Gemini Flash Lite (latest)", "gemini-3.5-flash-lite"},
+	} {
+		model := module.Models[alias.target]
+		model.ID, model.Name = alias.id, alias.name
+		module.Models[alias.id] = model
+	}
+	return module
 }
 
 func newMistralProviderModule() ProviderModule {
