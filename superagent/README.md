@@ -58,6 +58,17 @@ distinct. It neither modifies a journal nor replaces the existing MainRouter,
 task attachment, history or worker-report APIs. Give each assessment its own
 `SessionID` when provider request identities also serve business invocations.
 
+For non-streaming task assessment and event routing (including external models,
+remote virtual models, and zero-output-token decision backends such as
+`google/gemini-decision-1`), use `NewTaskAssessor(model, maxContextBytes)` and
+`NewRouter(model)` with a `DecisionModel`. Each call receives a `DecisionPrompt`
+carrying prompt-defined feedback JSON instructions (`Instructions`), the
+untrusted serialized payload (`Input`), a matching JSON Schema (`Schema`), and
+structured questions (`Questions` + `Assemble`) for calibrated decision APIs.
+Built-in `pigo` configurations can be adapted directly via
+`PigoDecisionModel(def)` or `PigoModelDecisionModel(model, opts)` (which also
+accepts unregistered remote virtual `pigo.Model` definitions).
+
 The [development plan](../docs/superagent-development-plan.md) tracks the
 resident Router, Worker handoffs, asynchronous tools, and recovery milestones.
 
