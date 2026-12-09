@@ -4714,3 +4714,7 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Google hosted tools are declared on individual models. GenerateContent records executable code and corresponding results across chunks, matching the optional execution ID. Latest aliases inherit catalog estimates and use the reported modelVersion for usage when a matching catalog entry is available. Explicit caller price overrides take precedence.
 - For the documented Flash price transition, the catalog selects rates at load time and GenerateContent usage uses the request start date with a UTC cutoff on 2027-01-01. The December standard rates per million input, output and cached input tokens are USD 0.75, 3.75 and 0.075. [Gemini 3.8 Flash pricing](https://aistudio.google.com/docs/models/gemini-3.8-flash#pricing)
 - Verified on Windows with Go 1.26.4. The root module passed `go test -count=1 ./...`. The Google and decision regressions passed under the race detector, and `go vet ./pkg/pigo ./superagent` passed. Provider fixtures ran locally. Live provider behavior was outside this validation.
+
+- Prepared v0.24.0 as a minor release for the new Gemini provider APIs and the
+  superagent DecisionModel interface. Updated the package version and the
+  example module dependency. [Release notes](releases/v0.24.0.md)
