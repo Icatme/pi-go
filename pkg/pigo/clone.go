@@ -79,6 +79,12 @@ func cloneCompat(compat ProviderCompat) ProviderCompat {
 		cloned.SupportsParametersJSONSchema = cloneBoolPointer(typed.SupportsParametersJSONSchema)
 		cloned.SupportsMultimodalFunctionResponses = cloneBoolPointer(typed.SupportsMultimodalFunctionResponses)
 		return &cloned
+	case *GoogleInteractionsCompat:
+		cloned := *typed
+		cloned.Store = cloneBoolPointer(typed.Store)
+		cloned.StreamFunctionCallArguments = cloneBoolPointer(typed.StreamFunctionCallArguments)
+		cloned.SupportsMidConvoSystemMessages = cloneBoolPointer(typed.SupportsMidConvoSystemMessages)
+		return &cloned
 	case *AnthropicMessagesCompat:
 		cloned := *typed
 		cloned.SupportsLongCacheRetention = cloneBoolPointer(typed.SupportsLongCacheRetention)

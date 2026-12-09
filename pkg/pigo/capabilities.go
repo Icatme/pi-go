@@ -178,9 +178,13 @@ func buildModelCapabilitySnapshot(module ProviderModule, model Model) ModelCapab
 	}
 
 	responseFormats := responseFormatCapabilitiesFromFacts(module.Capabilities, model)
-	if runtimeStreaming != CapabilitySupported {
-		responseFormats.SupportsJSONOutput = false
-		responseFormats.SupportsJSONSchema = false
+	hostedTools := supportedHostedToolTypes(module.Capabilities.HostedTools, model.HostedTools)
+	if runtimeStreaming != CapabilitySupported || model.API == "google-decisions" {
+		if runtimeStreaming != CapabilitySupported {
+			responseFormats.SupportsJSONOutput = false
+			responseFormats.SupportsJSONSchema = false
+		}
+		hostedTools = nil
 	}
 
 	return ModelCapabilitySnapshot{
@@ -196,7 +200,7 @@ func buildModelCapabilitySnapshot(module ProviderModule, model Model) ModelCapab
 			JSONObject: capabilitySupport(responseFormats.SupportsJSONOutput),
 			JSONSchema: capabilitySupport(responseFormats.SupportsJSONSchema),
 		},
-		HostedTools: supportedHostedToolTypes(module.Capabilities.HostedTools, model.HostedTools),
+		HostedTools: hostedTools,
 	}
 }
 

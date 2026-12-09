@@ -13,7 +13,9 @@ func registerBuiltInAPIModules() {
 	RegisterLazyAPIModule("anthropic-messages", newAnthropicMessagesAPIModule)
 	RegisterLazyAPIModule("commandcode-custom", newCommandCodeAPIModule)
 	RegisterLazyAPIModule("deepseek-chat-completions", newDeepSeekChatCompletionsAPIModule)
+	RegisterLazyAPIModule("google-decisions", newGoogleDecisionsAPIModule)
 	RegisterLazyAPIModule("google-generative-ai", newGoogleGenerativeAIAPIModule)
+	RegisterLazyAPIModule("google-interactions", newGoogleInteractionsAPIModule)
 	RegisterLazyAPIModule("mistral-conversations", newMistralConversationsAPIModule)
 	RegisterLazyAPIModule("openai-codex-responses", newOpenAICodexResponsesAPIModule)
 	RegisterLazyAPIModule("openai-completions", newOpenAICompletionsAPIModule)
@@ -65,6 +67,23 @@ func newDeepSeekChatCompletionsAPIModule() APIModule {
 	}
 }
 
+func newGoogleDecisionsAPIModule() APIModule {
+	return APIModule{
+		API:          "google-decisions",
+		Stream:       streamGoogleDecisions,
+		StreamSimple: streamSimpleGoogleDecisions,
+		Capabilities: ModelCapabilities{
+			Streaming:         CapabilitySupported,
+			Tools:             CapabilitySupported,
+			StrictTools:       CapabilityUnsupported,
+			ToolChoice:        CapabilityUnsupported,
+			Temperature:       CapabilityUnsupported,
+			TopP:              CapabilityUnsupported,
+			ParallelToolCalls: CapabilityUnsupported,
+		},
+	}
+}
+
 func newGoogleGenerativeAIAPIModule() APIModule {
 	return APIModule{
 		API:          "google-generative-ai",
@@ -77,6 +96,22 @@ func newGoogleGenerativeAIAPIModule() APIModule {
 			Temperature:       CapabilitySupported,
 			TopP:              CapabilityUnsupported,
 			ParallelToolCalls: CapabilityUnsupported,
+		},
+	}
+}
+
+func newGoogleInteractionsAPIModule() APIModule {
+	return APIModule{
+		API:          "google-interactions",
+		Stream:       streamGoogleInteractions,
+		StreamSimple: streamSimpleGoogleInteractions,
+		Capabilities: ModelCapabilities{
+			Tools:             CapabilitySupported,
+			StrictTools:       CapabilityUnsupported,
+			ToolChoice:        CapabilitySupported,
+			Temperature:       CapabilitySupported,
+			TopP:              CapabilitySupported,
+			ParallelToolCalls: CapabilitySupported,
 		},
 	}
 }
@@ -272,7 +307,44 @@ func newDeepSeekProviderModule() ProviderModule {
 	}
 }
 
+func gemini4XHighThinkingLevelMap() ThinkingLevelMap {
+	return ThinkingLevelMap{
+		ModelThinkingLevelOff:     "",
+		ModelThinkingLevelMinimal: "",
+		ModelThinkingLevelLow:     "low",
+		ModelThinkingLevelMedium:  "medium",
+		ModelThinkingLevelHigh:    "high",
+		ModelThinkingLevelXHigh:   "xhigh",
+		ModelThinkingLevelMax:     "",
+	}
+}
+
+func geminiMinimalToHighThinkingLevelMap() ThinkingLevelMap {
+	return ThinkingLevelMap{
+		ModelThinkingLevelOff:     "",
+		ModelThinkingLevelMinimal: "minimal",
+		ModelThinkingLevelLow:     "low",
+		ModelThinkingLevelMedium:  "medium",
+		ModelThinkingLevelHigh:    "high",
+		ModelThinkingLevelXHigh:   "",
+		ModelThinkingLevelMax:     "",
+	}
+}
+
+func geminiLowToHighThinkingLevelMap() ThinkingLevelMap {
+	return ThinkingLevelMap{
+		ModelThinkingLevelOff:     "",
+		ModelThinkingLevelMinimal: "",
+		ModelThinkingLevelLow:     "low",
+		ModelThinkingLevelMedium:  "medium",
+		ModelThinkingLevelHigh:    "high",
+		ModelThinkingLevelXHigh:   "",
+		ModelThinkingLevelMax:     "",
+	}
+}
+
 func newGoogleProviderModule() ProviderModule {
+	supportsMidConvoSystemMessages := true
 	return ProviderModule{
 		Provider: "google",
 		Auth: ProviderAuth{
@@ -284,11 +356,240 @@ func newGoogleProviderModule() ProviderModule {
 		},
 		Capabilities: ProviderCapabilities{
 			SupportsStreaming:  true,
+			SupportsJSONOutput: true,
+			SupportsJSONSchema: true,
 			SupportsToolChoice: true,
+			HostedTools: HostedToolCapabilities{
+				WebSearch:  true,
+				Fetch:      true,
+				CodeRunner: true,
+			},
 		},
 		BuildOptions:     buildGoogleProviderStreamOptions,
 		NormalizeOptions: normalizeGoogleProviderStreamOptions,
 		Models: map[string]Model{
+			"gemini-decision-1": {
+				ID:            "gemini-decision-1",
+				Name:          "Gemini Decision 1",
+				API:           "google-decisions",
+				BaseURL:       "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:     false,
+				Input:         []InputType{InputText, InputImage},
+				Cost:          UsageCost{Input: 0.1, Output: 0},
+				ContextWindow: 262144,
+				MaxTokens:     0,
+			},
+			"gemini-4-hydrogen": {
+				ID:               "gemini-4-hydrogen",
+				Name:             "Gemini 4 Hydrogen",
+				API:              "google-interactions",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: gemini4XHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.075},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-4-neon": {
+				ID:               "gemini-4-neon",
+				Name:             "Gemini 4 Neon",
+				API:              "google-interactions",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: gemini4XHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 3, Output: 15, CacheRead: 0.15},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-4-carbon": {
+				ID:               "gemini-4-carbon",
+				Name:             "Gemini 4 Carbon",
+				API:              "google-interactions",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 4, Output: 20, CacheRead: 0.2},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-4-argon": {
+				ID:               "gemini-4-argon",
+				Name:             "Gemini 4 Argon",
+				API:              "google-interactions",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				Compat:           &GoogleInteractionsCompat{SupportsMidConvoSystemMessages: &supportsMidConvoSystemMessages},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 4, Output: 20, CacheRead: 0.2},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.8-flash": {
+				ID:               "gemini-3.8-flash",
+				Name:             "Gemini 3.8 Flash",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.7-flash": {
+				ID:               "gemini-3.7-flash",
+				Name:             "Gemini 3.7 Flash",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.6-flash": {
+				ID:               "gemini-3.6-flash",
+				Name:             "Gemini 3.6 Flash",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMedium},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 1.5, Output: 7.5, CacheRead: 0.15},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.5-flash": {
+				ID:               "gemini-3.5-flash",
+				Name:             "Gemini 3.5 Flash",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 1.5, Output: 9, CacheRead: 0.15},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.5-flash-lite": {
+				ID:               "gemini-3.5-flash-lite",
+				Name:             "Gemini 3.5 Flash Lite",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMinimal},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 0.3, Output: 2.5, CacheRead: 0.03},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.1-pro-preview": {
+				ID:               "gemini-3.1-pro-preview",
+				Name:             "Gemini 3.1 Pro Preview",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 2, Output: 12, CacheRead: 0.2},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3.1-flash-lite": {
+				ID:               "gemini-3.1-flash-lite",
+				Name:             "Gemini 3.1 Flash Lite",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelMinimal},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 0.25, Output: 1.5, CacheRead: 0.03},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-3-flash-preview": {
+				ID:               "gemini-3-flash-preview",
+				Name:             "Gemini 3 Flash Preview",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
+				Capabilities:     ModelCapabilities{DefaultReasoningLevel: ModelThinkingLevelHigh},
+				Input:            []InputType{InputText, InputImage},
+				Cost:             UsageCost{Input: 0.5, Output: 3, CacheRead: 0.05},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-pro-latest": {
+				ID:               "gemini-pro-latest",
+				Name:             "Gemini Pro (latest)",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Input:            []InputType{InputText, InputImage},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-flash-latest": {
+				ID:               "gemini-flash-latest",
+				Name:             "Gemini Flash (latest)",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiLowToHighThinkingLevelMap(),
+				Input:            []InputType{InputText, InputImage},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemini-flash-lite-latest": {
+				ID:               "gemini-flash-lite-latest",
+				Name:             "Gemini Flash Lite (latest)",
+				API:              "google-generative-ai",
+				BaseURL:          "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:        true,
+				ThinkingLevelMap: geminiMinimalToHighThinkingLevelMap(),
+				Input:            []InputType{InputText, InputImage},
+				ContextWindow:    1048576,
+				MaxTokens:        65536,
+			},
+			"gemma-4-31b-it": {
+				ID:            "gemma-4-31b-it",
+				Name:          "Gemma 4 31B IT",
+				API:           "google-generative-ai",
+				BaseURL:       "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:     true,
+				Input:         []InputType{InputText, InputImage},
+				ContextWindow: 262144,
+				MaxTokens:     32768,
+			},
+			"gemma-4-26b-a4b-it": {
+				ID:            "gemma-4-26b-a4b-it",
+				Name:          "Gemma 4 26B A4B IT",
+				API:           "google-generative-ai",
+				BaseURL:       "https://generativelanguage.googleapis.com/v1beta",
+				Reasoning:     true,
+				Input:         []InputType{InputText, InputImage},
+				ContextWindow: 262144,
+				MaxTokens:     32768,
+			},
 			"gemini-2.5-pro": {
 				ID:               "gemini-2.5-pro",
 				Name:             "Gemini 2.5 Pro",

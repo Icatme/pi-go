@@ -110,6 +110,7 @@ func providerStreamEventFixtures() []providerStreamEventFixture {
 		{name: "Kimi", provider: "kimi-coding", api: "anthropic-messages", modelID: "kimi-fixture", events: anthropic},
 		{name: "Kimi hosted", provider: "kimi-coding", api: "anthropic-messages", modelID: "kimi-fixture", events: anthropic, hosted: true},
 		{name: "Google", provider: "google", api: "google-generative-ai", modelID: "gemini-fixture", events: []string{`{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`}},
+		{name: "Google Interactions", provider: "google", api: "google-interactions", modelID: "gemini-4-hydrogen", events: []string{`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[{"type":"text","text":"ok"}]}}`, `{"event_type":"interaction.completed","interaction":{"id":"inter_1","status":"completed"}}`}},
 		{name: "Mistral", provider: "mistral", api: "mistral-conversations", modelID: "mistral-fixture", events: chat},
 		{name: "DeepSeek", provider: "deepseek", api: "deepseek-chat-completions", modelID: "deepseek-fixture", events: chat},
 		{name: "CommandCode native OpenAI", provider: "commandcode", api: "commandcode-custom", modelID: "gpt-5.6-terra", events: chat},

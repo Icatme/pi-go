@@ -10,7 +10,7 @@
 - `commandcode` via the Command Code Provider API, with Go-plan fallback to its generate protocol
 - `anthropic` via the Anthropic Messages API
 - `deepseek` via DeepSeek chat completions
-- `google` via the Gemini Generative AI API
+- `google` via the Gemini Interactions API (`google-interactions`, used by Gemini 4 models), the Gemini Decisions API (`google-decisions`, used by `gemini-decision-1` via `pigo.CreateDecision` / `pigo.CreateDecisionWithModel`), and the Gemini Generative AI API (`google-generative-ai`, used by Gemini 3.x / 2.x and Gemma 4 models)
 - `mistral` via the Mistral chat completions API
 
 Supporting provider and API modules also exist for shared protocol behavior used by the core library, but the repo is intentionally optimized around these providers.

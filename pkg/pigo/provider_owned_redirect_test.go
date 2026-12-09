@@ -147,7 +147,7 @@ func TestOwnedProviderRedirectDowngradeNoDispatch(t *testing.T) {
 }
 
 func TestOwnedProviderRedirectProviderFailure(t *testing.T) {
-	for _, api := range []API{"openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "mistral-conversations", "deepseek-chat-completions"} {
+	for _, api := range []API{"openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "google-interactions", "mistral-conversations", "deepseek-chat-completions"} {
 		t.Run(string(api), func(t *testing.T) {
 			var hits, origins atomic.Int32
 			dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))

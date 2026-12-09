@@ -42,7 +42,11 @@ Programs that use a single agent can continue to import `github.com/Icatme/pi-go
 
 `PiTaskAssessor(def, maxContextBytes)` optionally classifies one input as `new`,
 `attach`, `clarify` or `status`, together with `light`, `conversation` or `task`
-workload. The host supplies bounded `TaskCandidate` values and owns `CanAttach`,
+workload. Setting `TaskCandidate.CanSteer` also offers `steer` for a correction
+to one active task. Its target must be an exact offered ID with that capability;
+missing flags are false. The host revalidates the frozen execution and delivers
+the original input; the assessor never rewrites or sends the correction.
+The host supplies bounded `TaskCandidate` values and owns their capabilities,
 context selection, authorization, persistence and execution. `TaskAssessmentInput.Validate`
 can check the envelope before constructing a model. Assessment uses one isolated
 `decide_task` inference with `TaskAssessmentInstructions`; it inherits only the

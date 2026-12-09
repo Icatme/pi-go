@@ -90,3 +90,19 @@ type GoogleGenerativeAICompat struct {
 }
 
 func (c *GoogleGenerativeAICompat) compatAPI() string { return "google-generative-ai" }
+
+// GoogleInteractionsCompat controls explicitly verified Gemini Interactions API features.
+type GoogleInteractionsCompat struct {
+	// Store sets the wire `store` field on CreateModelInteraction. Nil omits it
+	// (leaving the server default active so ResponseID can be chained via PreviousResponseID).
+	Store *bool
+	// StreamFunctionCallArguments controls generation_config.stream_function_call_arguments.
+	// Nil defaults to true when tools are declared.
+	StreamFunctionCallArguments *bool
+	// SupportsMidConvoSystemMessages preserves mid-conversation SystemMessage
+	// entries as native system_input steps instead of folding them into
+	// system_instruction.
+	SupportsMidConvoSystemMessages *bool
+}
+
+func (c *GoogleInteractionsCompat) compatAPI() string { return "google-interactions" }

@@ -109,13 +109,20 @@ type googleFunctionResponse struct {
 }
 
 type googleGenerationConfig struct {
-	ThinkingConfig  *googleThinkingConfig `json:"thinkingConfig,omitempty"`
-	Temperature     *float64              `json:"temperature,omitempty"`
-	MaxOutputTokens int                   `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig     *googleThinkingConfig `json:"thinkingConfig,omitempty"`
+	Temperature        *float64              `json:"temperature,omitempty"`
+	MaxOutputTokens    int                   `json:"maxOutputTokens,omitempty"`
+	ResponseMIMEType   string                `json:"responseMimeType,omitempty"`
+	ResponseJSONSchema json.RawMessage       `json:"responseJsonSchema,omitempty"`
 }
 
+type googleEmptyObject struct{}
+
 type googleTool struct {
-	FunctionDeclarations []googleFunctionDeclaration `json:"functionDeclarations"`
+	FunctionDeclarations []googleFunctionDeclaration `json:"functionDeclarations,omitempty"`
+	GoogleSearch         *googleEmptyObject          `json:"googleSearch,omitempty"`
+	URLContext           *googleEmptyObject          `json:"urlContext,omitempty"`
+	CodeExecution        *googleEmptyObject          `json:"codeExecution,omitempty"`
 }
 
 type googleFunctionDeclaration struct {
@@ -271,6 +278,9 @@ func buildGoogleRequest(model Model, ctx Context, options ProviderStreamOptions)
 	if len(ctx.Tools) > 0 {
 		request.Tools = convertGoogleTools(model, ctx.Tools)
 	}
+	if hosted := convertGoogleHostedTools(model, ctx.HostedTools); len(hosted) > 0 {
+		request.Tools = append(request.Tools, hosted...)
+	}
 	if resolvedOptions.ToolChoice != "" {
 		request.ToolConfig = &googleToolConfig{
 			FunctionCallingConfig: googleFunctionCallingConfig{
@@ -288,8 +298,17 @@ func buildGoogleRequest(model Model, ctx Context, options ProviderStreamOptions)
 	if thinking := resolvedOptions.Thinking; thinking != nil {
 		config.ThinkingConfig = buildGoogleThinkingConfig(thinking)
 	}
+	if resolvedOptions.ResponseFormat != nil {
+		switch resolvedOptions.ResponseFormat.Type {
+		case ResponseFormatJSON:
+			config.ResponseMIMEType = "application/json"
+		case ResponseFormatJSONSchema:
+			config.ResponseMIMEType = "application/json"
+			config.ResponseJSONSchema = append(json.RawMessage(nil), resolvedOptions.ResponseFormat.JSONSchema...)
+		}
+	}
 
-	if config.ThinkingConfig != nil || config.Temperature != nil || config.MaxOutputTokens > 0 {
+	if config.ThinkingConfig != nil || config.Temperature != nil || config.MaxOutputTokens > 0 || config.ResponseMIMEType != "" || len(config.ResponseJSONSchema) > 0 {
 		request.GenerationConfig = config
 	}
 
@@ -492,6 +511,30 @@ func convertGoogleTools(model Model, tools []Tool) []googleTool {
 		declarations = append(declarations, declaration)
 	}
 	return []googleTool{{FunctionDeclarations: declarations}}
+}
+
+func convertGoogleHostedTools(model Model, requested []HostedTool) []googleTool {
+	supported := supportedHostedTools(model, requested)
+	if len(supported) == 0 {
+		return nil
+	}
+	var tools []googleTool
+	seen := map[HostedToolType]bool{}
+	for _, tool := range supported {
+		if seen[tool.Type] {
+			continue
+		}
+		seen[tool.Type] = true
+		switch tool.Type {
+		case HostedToolTypeWebSearch:
+			tools = append(tools, googleTool{GoogleSearch: &googleEmptyObject{}})
+		case HostedToolTypeFetch:
+			tools = append(tools, googleTool{URLContext: &googleEmptyObject{}})
+		case HostedToolTypeCodeRunner:
+			tools = append(tools, googleTool{CodeExecution: &googleEmptyObject{}})
+		}
+	}
+	return tools
 }
 
 func normalizeGoogleToolCallID(id string) string {
@@ -794,9 +837,17 @@ func mapGoogleStopReason(reason string, content []ContentBlock) StopReason {
 }
 
 func parseGoogleErrorMessage(body []byte) string {
-	var payload googleErrorPayload
-	if err := json.Unmarshal(body, &payload); err == nil && strings.TrimSpace(payload.Message) != "" {
-		return payload.Message
+	var envelope struct {
+		Error   *googleErrorPayload `json:"error"`
+		Message string              `json:"message"`
+	}
+	if err := json.Unmarshal(body, &envelope); err == nil {
+		if envelope.Error != nil && strings.TrimSpace(envelope.Error.Message) != "" {
+			return envelope.Error.Message
+		}
+		if strings.TrimSpace(envelope.Message) != "" {
+			return envelope.Message
+		}
 	}
 	return strings.TrimSpace(string(body))
 }

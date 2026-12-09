@@ -72,6 +72,12 @@ func responseFormatCapabilities(model Model) ProviderCapabilities {
 }
 
 func responseFormatCapabilitiesFromFacts(capabilities ProviderCapabilities, model Model) ProviderCapabilities {
+	if model.API == "google-decisions" {
+		return ProviderCapabilities{
+			SupportsJSONOutput: false,
+			SupportsJSONSchema: true,
+		}
+	}
 	compat, ok := model.Compat.(*OpenAIResponsesCompat)
 	if !ok || compat == nil {
 		return capabilities

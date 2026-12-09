@@ -111,7 +111,7 @@ func TestSSELineEndingBudgets(t *testing.T) {
 }
 
 func TestProviderSSECRActualHTTP(t *testing.T) {
-	for _, api := range []API{"openai-completions", "openai-responses", "google-generative-ai"} {
+	for _, api := range []API{"openai-completions", "openai-responses", "google-generative-ai", "google-interactions"} {
 		t.Run(string(api), func(t *testing.T) {
 			payload := `{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}`
 			provider := Provider("openai")
@@ -121,6 +121,10 @@ func TestProviderSSECRActualHTTP(t *testing.T) {
 			if api == "google-generative-ai" {
 				provider = "google"
 				payload = `{"candidates":[{"content":{"parts":[{"text":"answer"}]},"finishReason":"STOP"}]}`
+			}
+			if api == "google-interactions" {
+				provider = "google"
+				payload = `{"event_type":"interaction.completed","interaction":{"id":"i","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"answer"}]}]}}`
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")

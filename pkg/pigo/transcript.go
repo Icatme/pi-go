@@ -246,6 +246,8 @@ func supportsTranscriptSystemMessages(model Model) bool {
 		return (model.API == "openai-responses" || model.API == "openai-codex-responses") && compat != nil && compat.SupportsMidConvoSystemMessages != nil && *compat.SupportsMidConvoSystemMessages
 	case *OpenAICompletionsCompat:
 		return model.API == "openai-completions" && compat != nil && compat.SupportsMidConvoSystemMessages != nil && *compat.SupportsMidConvoSystemMessages
+	case *GoogleInteractionsCompat:
+		return model.API == "google-interactions" && compat != nil && compat.SupportsMidConvoSystemMessages != nil && *compat.SupportsMidConvoSystemMessages
 	}
 	return false
 }

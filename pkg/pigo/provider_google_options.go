@@ -117,13 +117,16 @@ func defaultGoogleThinkingBudgets(model Model) ThinkingBudgets {
 	}
 }
 
-var googleThinkingLevelModelPattern = regexp.MustCompile(`gemini-3(?:\.\d+)?-(?:pro|flash)|gemma-?4`)
+var googleThinkingLevelModelPattern = regexp.MustCompile(`gemini-3(?:\.\d+)?-(?:pro|flash)|gemini-4(?:[.-][a-z0-9]+)*|gemma-?4`)
 
 // Model names select the wire format; supported levels come from model metadata.
 func usesGoogleThinkingLevel(model Model) bool {
+	if model.API == "google-interactions" {
+		return true
+	}
 	id := strings.ToLower(model.ID)
 	return googleThinkingLevelModelPattern.MatchString(id) ||
-		id == "gemini-flash-latest" || id == "gemini-flash-lite-latest"
+		id == "gemini-pro-latest" || id == "gemini-flash-latest" || id == "gemini-flash-lite-latest"
 }
 
 func resolveGoogleThinkingLevel(model Model, level ModelThinkingLevel) (ThinkingLevel, error) {
@@ -132,7 +135,7 @@ func resolveGoogleThinkingLevel(model Model, level ModelThinkingLevel) (Thinking
 		resolved = strings.ToLower(mapped)
 	}
 	switch ThinkingLevel(resolved) {
-	case ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh:
+	case ThinkingLevelMinimal, ThinkingLevelLow, ThinkingLevelMedium, ThinkingLevelHigh, ThinkingLevelXHigh:
 		return ThinkingLevel(resolved), nil
 	default:
 		return "", fmt.Errorf("unsupported Google thinking level mapping for %s/%s: %s -> %s", model.Provider, model.ID, level, resolved)
