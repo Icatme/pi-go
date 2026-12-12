@@ -369,6 +369,47 @@ shared SQLite has one leased owner on a local host. Capacity and restart time
 still grow with journal history. Journal compaction, automatic device scheduling,
 general Watchdog repair and real platform/device acceptance remain separate work.
 
+## Independent analyses within a task
+
+Use [`AnalysisPool.Run`](analysis_example_test.go) for independent read-only
+questions about the same authorized evidence. The coordinator still owns the
+task, business tools and final reply. Its worker can pass the run context to
+the pool and use the ordered report for synthesis. Existing coordinator
+journals and their recovery rules are unchanged.
+
+Create a pool once and share it across plans that draw from the same model
+budget. For example, a pool of six with `AnalysisPlan{Items: 10, Parallel: 3}`
+starts up to three analyses for this plan. As soon as one finishes, a free
+slot can take the next item. Both concurrency limits and the item count are
+in the range 1–64. Waiting for a pool slot holds no queue claim. Callbacks
+must return before their slots can be reused. Avoid nested runs on the same
+pool that would wait for a slot held by the caller.
+
+- Return `AnalysisResult{Answer: text}` for a successful item. Answers are
+  nonblank UTF-8 text of at most 64 KiB without NUL characters.
+- Return `AnalysisResult{Failed: true}, nil` for an isolated failure. Its
+  answer stays empty and `Failed` lists its zero-based index. Check this list
+  before drawing conclusions, including when every item failed.
+- Return an error on lost authority, unavailable evidence needed by the
+  whole plan or another fatal condition. The pool cancels sibling work,
+  waits for callbacks to return and withholds the report. The caller
+  supplies the read-only implementation and checks permissions.
+
+`MaxReportBytes` bounds combined answer text, divided equally by item count.
+The default and maximum are 64 KiB. Shortened answers end with an ellipsis
+on a UTF-8 boundary and set `Truncated`. This budget excludes JSON encoding
+and the caller's synthesis prompt.
+
+The default queue lives for one call. For durable work, provide an
+`AnalysisQueue` bound to one immutable plan and current ownership lease.
+Atomically claim the next position and commit its full result in separate
+transactions. Return all terminal results in plan order, including earlier
+commits. On interruption the host must recheck permissions, expiry, plan
+identity and ownership before offering only unfinished positions again.
+Resolve uncertain commits against storage first. A queue error stops the run
+without retry. The pool has no authority to replay a business action,
+reopen an interrupted worker or send a reply.
+
 ## Bounded main batches and admission gates
 
 `OpenMainBatch` and `PiMainBatchRouter` process accumulated inbox inputs in one

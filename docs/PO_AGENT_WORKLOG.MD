@@ -4718,3 +4718,9 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Prepared v0.24.0 as a minor release for the new Gemini provider APIs and the
   superagent DecisionModel interface. Updated the package version and the
   example module dependency. [Release notes](releases/v0.24.0.md)
+
+## 2026-12-13 Shared read-only analysis scheduling
+
+- Added superagent.AnalysisPool for rolling per-plan concurrency under a shared budget. The host can use the in-memory default or bind an AnalysisQueue to its own authorized, durable plan. The ordered report preserves failed positions and marks UTF-8 truncation. Cancellation waits for callbacks to exit. The existing worker, journal and delivery protocols are unchanged.
+- Added an offline example, host contract and deterministic tests for refill, shared capacity, cancellation, restore, failed items, queue integrity and result bounds.
+- Windows validation passed with Go 1.26.4, go test and go vet for ./superagent/..., plus five focused race runs. A temporary consumer workspace and Go source overlay with Go 1.26.11 exercised the new pool through the existing analysis tests and nine isolated PostgreSQL 16 cases, including interrupted execution, ownership transfer and one final delivery. No permanent consumer dependency change, provider call or release.
