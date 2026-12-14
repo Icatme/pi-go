@@ -4737,3 +4737,8 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Closed receipt shortcuts on unclassified calls, isolated failed steering polls, counted the complete tool declaration and rejected null handoff labels. Parsed-only arguments no longer produce false repeat counts.
 - Added AnalysisPlan.Settled for restored queues to skip unnecessary waits for shared slots. All positions still require validated terminal results.
 - Windows checks passed for SuperAgent packages, agent and strictschema tests, focused race tests, SuperAgent vet and local consumer integration. No live model requests or deployment.
+
+## 2026-12-14 Release v0.25.0
+
+- Prepared the SuperAgent additions as a minor release. Updated the package version, example dependency and [release notes](releases/v0.25.0.md).
+- Checked version consistency, formatting and the release diff. Reused the preceding review results. No new test runs or uploaded packages.
