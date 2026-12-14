@@ -391,7 +391,9 @@ observers local to one invocation.
    supplies a trusted instruction and may select one read or terminal
    handoff. A dynamic resolver can inspect `CorrectionTool(ctx)` to find
    that tool even when the ordinary directory is full. A read needs another
-   turn for the final answer. Budget for it in the reviewer.
+   turn for the final answer. Budget for it in the reviewer. The runtime
+   rechecks the deadline reserve after review. Keep tools under resolver
+   control. A preparation hook may clear them for a text-only turn.
 4. If an authenticated tool receipt can settle a single goal, use
    `ReceiptGate.Check` in the finish hook. Bind `TakeSteering` in place of
    the worker's poll so new input is preserved when the shortcut is
@@ -436,6 +438,9 @@ and the caller's synthesis prompt.
 
 The default queue lives for one call. For durable work, provide an
 `AnalysisQueue` bound to one immutable plan and current ownership lease.
+When resuming, set `Settled` to the count of completed and failed positions
+under that lease. This avoids waiting for a worker slot just to check for
+empty work. The pool still validates the entire ordered result set.
 Atomically claim the next position and commit its full result in separate
 transactions. Return all terminal results in plan order, including earlier
 commits. On interruption the host must recheck permissions, expiry, plan

@@ -26,10 +26,23 @@ type WorkspaceHandoff struct {
 func ParseWorkspaceHandoff(raw []byte, maxBytes int) (WorkspaceHandoff, bool) {
 	var proposal WorkspaceHandoff
 	var fields map[string]json.RawMessage
+	// A null array is valid, but encoding/json would silently turn a null
+	// element into an empty string when decoding directly into []string.
+	var labels []*string
 	if !ValidToolArguments(raw, maxBytes) || json.Unmarshal(raw, &fields) != nil || len(fields) != 5 ||
-		fields["task"] == nil || fields["upload"] == nil || fields["mode"] == nil ||
-		fields["deliverables"] == nil || fields["parallel"] == nil || json.Unmarshal(raw, &proposal) != nil || proposal.Mode == "" {
+		json.Unmarshal(fields["task"], &proposal.Task) != nil || json.Unmarshal(fields["upload"], &proposal.Upload) != nil ||
+		json.Unmarshal(fields["mode"], &proposal.Mode) != nil || proposal.Mode == "" ||
+		json.Unmarshal(fields["parallel"], &proposal.Parallel) != nil || json.Unmarshal(fields["deliverables"], &labels) != nil {
 		return WorkspaceHandoff{}, false
+	}
+	if labels != nil {
+		proposal.Deliverables = make([]string, len(labels))
+		for i, label := range labels {
+			if label == nil {
+				return WorkspaceHandoff{}, false
+			}
+			proposal.Deliverables[i] = *label
+		}
 	}
 	return proposal, true
 }

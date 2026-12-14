@@ -69,6 +69,19 @@ func TestToolCallObserverRejections(t *testing.T) {
 	}
 }
 
+func TestToolCallObserverParsedOnlyCalls(t *testing.T) {
+	var o ToolCallObserver
+	for i, id := range []string{"one", "two"} {
+		turn := observedToolTurn(id, "read", "", true)
+		turn.Message.ToolCalls[0].ParsedArgs = map[string]any{"x": i}
+		o.ObserveFailure(id, agent.ToolFailureArgumentInvalid)
+		_, _ = o.FinishTurn(t.Context(), turn)
+	}
+	if m := o.Snapshot(); m.InvalidArguments != 2 || m.RepeatedInvalidCalls != 0 {
+		t.Fatal(m)
+	}
+}
+
 func TestToolCallObserverFirstResult(t *testing.T) {
 	for _, mode := range []string{"length", "aborted", "missing", "mismatch"} {
 		t.Run(mode, func(t *testing.T) {

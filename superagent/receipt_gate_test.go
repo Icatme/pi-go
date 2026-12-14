@@ -20,7 +20,7 @@ func receiptGateTurn(name string) agent.AgentTurnContext {
 
 func TestReceiptGateEligibility(t *testing.T) {
 	accept := func(*agent.ToolResultPayload) bool { return true }
-	for _, reason := range []string{"discovery", "batch", "other", "mismatch", "unexecuted", "no receipt"} {
+	for _, reason := range []string{"discovery", "batch", "other", "mismatch", "unexecuted", "no receipt", "unexpected stop"} {
 		g := ReceiptGate[string]{Goal: "read", Discovery: "list"}
 		turn := receiptGateTurn("read")
 		switch reason {
@@ -30,6 +30,9 @@ func TestReceiptGateEligibility(t *testing.T) {
 			turn.Message.ToolCalls = append(turn.Message.ToolCalls, agent.ToolCall{Name: "other"})
 		case "other":
 			turn = receiptGateTurn("other")
+		case "unexpected stop":
+			turn = receiptGateTurn("other")
+			turn.Message.StopReason = agent.StopReasonStop
 		case "mismatch":
 			turn.ToolResults[0].ToolResult.ToolCallID = "stale"
 		case "unexecuted":
@@ -42,6 +45,33 @@ func TestReceiptGateEligibility(t *testing.T) {
 		}
 		if end, err := g.Check(t.Context(), receiptGateTurn("read"), accept); err != nil || end != (reason == "discovery" || reason == "no receipt") {
 			t.Fatal(reason, end, err)
+		}
+	}
+}
+
+func TestReceiptGatePollFailureDiscardsUncommittedInput(t *testing.T) {
+	for _, panics := range []bool{false, true} {
+		failure := errors.New("poll failed")
+		n := 0
+		g := ReceiptGate[int]{Goal: "read", PollLimit: 1, Poll: func(context.Context, int) ([]int, error) {
+			n++
+			if n > 1 {
+				return nil, nil
+			}
+			if panics {
+				panic(failure)
+			}
+			return []int{1}, failure
+		}}
+		accept := func(*agent.ToolResultPayload) bool { return true }
+		if end, err := g.Check(t.Context(), receiptGateTurn("read"), accept); end || !errors.Is(err, failure) {
+			t.Fatal(end, err)
+		}
+		if items, err := g.TakeSteering(t.Context(), 1); err != nil || len(items) != 0 || n != 2 {
+			t.Fatal(items, err, n)
+		}
+		if end, err := g.Check(t.Context(), receiptGateTurn("read"), accept); end || err != nil || n != 2 {
+			t.Fatal(end, err, n)
 		}
 	}
 }

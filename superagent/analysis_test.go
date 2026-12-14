@@ -186,7 +186,7 @@ func TestAnalysisPoolRestoresOnlyPendingPositions(t *testing.T) {
 	q := analysisQueue{
 		claim: func(context.Context) (int, bool, error) {
 			if !pending {
-				return 0, false, nil
+				return 0, false, errors.New("waited for a slot after the last pending position")
 			}
 			pending = false
 			return 2, true, nil
@@ -201,8 +201,8 @@ func TestAnalysisPoolRestoresOnlyPendingPositions(t *testing.T) {
 		results: func(context.Context) ([]superagent.AnalysisResult, error) { return stored, nil },
 	}
 	// A new owner can also reopen while only synthesis is outstanding.
-	for range 2 {
-		report, err := analysisPool(t, 1).Run(t.Context(), superagent.AnalysisPlan{Items: 4, Parallel: 1, Queue: q}, analysisAnswer)
+	for _, settled := range []int{3, 4} {
+		report, err := analysisPool(t, 1).Run(t.Context(), superagent.AnalysisPlan{Items: 4, Settled: settled, Parallel: 1, Queue: q}, analysisAnswer)
 		if err != nil || !slices.Equal(report.Answers, []string{"earlier", "", "2", "other"}) || !slices.Equal(report.Failed, []int{1}) {
 			t.Fatal(report, err)
 		}
@@ -288,6 +288,9 @@ func TestAnalysisPoolLimitsAndUTF8(t *testing.T) {
 	p := analysisPool(t, 2)
 	for _, plan := range []superagent.AnalysisPlan{
 		{}, {Items: 65, Parallel: 1}, {Items: 1, Parallel: 65},
+		{Items: 2, Parallel: 1, Settled: 1},
+		{Items: 2, Parallel: 1, Settled: -1, Queue: analysisQueue{}},
+		{Items: 2, Parallel: 1, Settled: 3, Queue: analysisQueue{}},
 		{Items: 2, Parallel: 1, MaxReportBytes: 5},
 		{Items: 1, Parallel: 1, MaxReportBytes: 65537},
 	} {

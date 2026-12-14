@@ -18,7 +18,7 @@ type ToolCallMetrics struct {
 	ToolAttempts         uint64
 	FirstToolSuccess     *bool
 	InvalidArguments     uint64
-	RepeatedInvalidCalls uint64
+	RepeatedInvalidCalls uint64 // Excludes parsed-only calls with no comparable wire input.
 	InvalidToolResults   uint64
 }
 
@@ -129,6 +129,12 @@ func (o *ToolCallObserver) FinishTurn(_ context.Context, turn agent.AgentTurnCon
 		switch {
 		case IsToolArgumentRejection(result), category == agent.ToolFailureArgumentInvalid:
 			metrics.InvalidArguments++
+			// A custom model may provide only ParsedArgs. Do not treat
+			// different objects as identical empty byte slices or serialize
+			// arbitrary host values just to collect telemetry.
+			if len(call.Arguments) == 0 && call.ParsedArgs != nil {
+				continue
+			}
 			if o.rejected == nil {
 				o.rejected = make(map[uint64]bool)
 			}

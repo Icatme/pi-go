@@ -28,6 +28,7 @@ func NewAnalysisPool(parallel int) (*AnalysisPool, error) {
 // retains the questions, authorized evidence and model configuration.
 type AnalysisPlan struct {
 	Items          int           // 1–64 positions, numbered from zero
+	Settled        int           // terminal positions already in Queue at takeover, including failures
 	Parallel       int           // 1–64 concurrent items in this plan
 	MaxReportBytes int           // combined text, 3 bytes per position to 64 KiB total, zero selects 64 KiB
 	Queue          AnalysisQueue // nil runs in memory without restart support
@@ -42,7 +43,7 @@ type AnalysisResult struct {
 
 // AnalysisQueue binds one immutable plan to one authorized host execution.
 // Claim atomically reserves the next queued position, returning ok=false when
-// none remain. Run calls Claim at most Items times, so queues must not rely
+// none remain. Run calls Claim at most Items-Settled times, so queues must not rely
 // on a final empty claim. Finish commits one claimed result. Both may be called
 // concurrently. Results returns a detached copy of all terminal results in
 // plan order, including those committed by an earlier owner. Incomplete plans
@@ -79,6 +80,9 @@ func (p *AnalysisPool) Run(ctx context.Context, plan AnalysisPlan, analyze func(
 	if p == nil || cap(p.slots) == 0 || ctx == nil || analyze == nil || plan.Items < 1 || plan.Items > 64 || plan.Parallel < 1 || plan.Parallel > 64 {
 		return AnalysisReport{}, errors.New("superagent: require an analysis pool, context, 1–64 items, 1–64 workers and callback")
 	}
+	if plan.Settled < 0 || plan.Settled > plan.Items || plan.Settled > 0 && plan.Queue == nil {
+		return AnalysisReport{}, errors.New("superagent: settled positions require a queue and cannot exceed the plan size")
+	}
 	if plan.MaxReportBytes == 0 {
 		plan.MaxReportBytes = maxReportBytes
 	}
@@ -99,9 +103,10 @@ func (p *AnalysisPool) Run(ctx context.Context, plan AnalysisPlan, analyze func(
 	// Reserve an attempt before waiting for capacity. Otherwise a finished
 	// plan may wait behind unrelated work just to discover an empty queue.
 	var remaining atomic.Int32
-	remaining.Store(int32(plan.Items))
+	pending := plan.Items - plan.Settled
+	remaining.Store(int32(pending))
 	var workers sync.WaitGroup
-	for range min(plan.Items, plan.Parallel, cap(p.slots)) {
+	for range min(pending, plan.Parallel, cap(p.slots)) {
 		workers.Go(func() {
 			for ctx.Err() == nil && remaining.Add(-1) >= 0 {
 				// Acquire before claiming, so waiting for the shared budget

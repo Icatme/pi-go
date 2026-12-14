@@ -3,6 +3,7 @@ package superagent
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,10 @@ type DraftCorrection struct {
 }
 
 type correctionToolKey struct{}
+
+// ErrDraftCorrectionBudget means the requested revision would exceed the
+// turn limit or consume time reserved for the final response.
+var ErrDraftCorrectionBudget = errors.New("superagent: draft correction budget exhausted")
 
 // CorrectionTool returns a selection hint for a dynamic tool resolver.
 // The resolver must still verify current permissions before returning it.
@@ -47,6 +52,10 @@ func WithDraftCorrection(def agent.AgentDefinition, reserve time.Duration, revie
 		defaults, validationErr = def.Validate()
 		remaining = defaults.MaxTurns
 	}
+	inReserve := func(ctx context.Context) bool {
+		deadline, limited := ctx.Deadline()
+		return limited && time.Until(deadline) <= reserve
+	}
 	var revision DraftCorrection
 	def.FinishTurn = func(ctx context.Context, turn agent.AgentTurnContext) (agent.AgentTurnDecision, error) {
 		if validationErr != nil {
@@ -60,20 +69,25 @@ func WithDraftCorrection(def agent.AgentDefinition, reserve time.Duration, revie
 			}
 		}
 		budget := max(remaining, 0)
-		if deadline, limited := ctx.Deadline(); revision.Instruction != "" || limited && time.Until(deadline) <= reserve {
+		if revision.Instruction != "" || inReserve(ctx) {
 			budget = 0
 		}
 		request, err := review(ctx, turn, budget)
 		if err != nil || request.Instruction == "" {
 			return agent.AgentTurnDecision{}, err
 		}
-		if budget == 0 {
-			return agent.AgentTurnDecision{}, errors.New("superagent: draft correction budget exhausted")
+		// A review can itself perform model calls or storage operations.
+		if err := context.Cause(ctx); err != nil {
+			return agent.AgentTurnDecision{}, err
+		}
+		if budget == 0 || inReserve(ctx) {
+			return agent.AgentTurnDecision{}, ErrDraftCorrectionBudget
 		}
 		revision = request
 		return agent.AgentTurnDecision{Action: agent.TurnActionContinue}, nil
 	}
 	var issued atomic.Bool
+	var resolvedCorrection bool
 	def.ToolResolver = func(ctx context.Context, snapshot agent.AgentSnapshot) ([]agent.ToolDefinition, error) {
 		if revision.Instruction == "" {
 			return base.ResolveTools(ctx, snapshot)
@@ -96,31 +110,46 @@ func WithDraftCorrection(def agent.AgentDefinition, reserve time.Duration, revie
 				}
 				return execute(ctx, call)
 			}
+			resolvedCorrection = true
 			return []agent.ToolDefinition{tool}, nil
 		}
 		return nil, nil
 	}
-	wrap := func(model agent.StreamModel) agent.StreamModel {
-		return agent.StreamFunc(func(ctx context.Context, request agent.ModelRequest) (agent.AssistantStream, error) {
-			if revision.Instruction != "" {
-				request.SystemPrompt += "\nThe previous draft was not sent. Keep the original request and correct it. " + revision.Instruction
+	// A context override persists across turns and disables ToolResolver.
+	// Allow a hook to remove tools but never carry unguarded executors into
+	// the correction, even if their names match the selected tool.
+	if base.PrepareRequest != nil || base.PrepareNextTurn != nil {
+		def.PrepareRequest = func(ctx context.Context, in agent.PrepareRequestContext) (*agent.AgentLoopTurnUpdate, error) {
+			var update *agent.AgentLoopTurnUpdate
+			var err error
+			if base.PrepareRequest != nil {
+				update, err = base.PrepareRequest(ctx, in)
 			}
-			return model.Stream(ctx, request)
-		})
-	}
-	if base.Model != nil {
-		def.Model = wrap(base.Model)
-	} else {
-		def.ModelResolver = func(ctx context.Context, _ agent.ModelRef, snapshot agent.AgentSnapshot) (agent.StreamModel, error) {
-			model, _, err := base.ResolveModel(ctx, snapshot)
-			if err != nil {
-				return nil, err
+			unrestricted := !resolvedCorrection && len(in.Context.Tools) != 0
+			resolvedCorrection = false
+			if update != nil && update.Context != nil {
+				unrestricted = len(update.Context.Tools) != 0
 			}
-			if model == nil {
-				return nil, agent.ErrModelNotConfigured
+			if err == nil && revision.Instruction != "" && unrestricted {
+				return nil, errors.New("superagent: tool override during draft correction")
 			}
-			return wrap(model), nil
+			return update, err
 		}
+	}
+	// Inject only into the converted model input. The provider reads the
+	// system transcript and the engine derives SystemPrompt from it for
+	// custom models. Neither the journal nor backend selection changes.
+	convert := base.ConvertToLLM
+	if convert == nil {
+		convert = agent.DefaultConvertToLLM
+	}
+	def.ConvertToLLM = func(ctx context.Context, messages []agent.Message) ([]agent.Message, error) {
+		input, err := convert(ctx, messages)
+		if err != nil || revision.Instruction == "" {
+			return input, err
+		}
+		instruction := "The previous draft was not sent. Keep the original request and correct it. " + revision.Instruction
+		return append(slices.Clip(input), agent.NewSystemMessage(agent.SystemMessagePayload{Content: instruction})), nil
 	}
 	return def
 }

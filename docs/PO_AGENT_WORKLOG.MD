@@ -4730,3 +4730,10 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added opt-in SuperAgent helpers for atomic tool bundles, strict workspace handoffs, one draft correction, and receipt-based completion with steering preserved. Validation uses the existing JSON object checker before normalization. Tool and worker observers expose bounded, content-free summaries.
 - Limited analysis queue claims to the number of planned positions so completed work no longer waits for an extra slot. Added deterministic coverage for shared capacity and duplicate claims. Hosts still supply permissions, execution, storage and delivery.
 - Windows validation passed for go test and go vet on ./superagent/..., focused race tests and local integration with a consumer. No new dependencies, live provider requests, release tag or deployment.
+
+## 2026-12-14 SuperAgent integration review
+
+- Reproduced lost correction instructions in the provider transcript, tool overrides surviving into a restricted turn and a review consuming the final time reserve. Applied corrections to the temporary model input while preserving provider selection and persistent history.
+- Closed receipt shortcuts on unclassified calls, isolated failed steering polls, counted the complete tool declaration and rejected null handoff labels. Parsed-only arguments no longer produce false repeat counts.
+- Added AnalysisPlan.Settled for restored queues to skip unnecessary waits for shared slots. All positions still require validated terminal results.
+- Windows checks passed for SuperAgent packages, agent and strictschema tests, focused race tests, SuperAgent vet and local consumer integration. No live model requests or deployment.

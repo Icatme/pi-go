@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Icatme/pi-go/agent"
@@ -96,13 +97,18 @@ func TestDraftCorrectionPreservesHooksAndTimeReserve(t *testing.T) {
 
 func TestDraftCorrectionTextOnly(t *testing.T) {
 	for _, dynamic := range []bool{true, false} {
+		var requests []agent.ModelRequest
 		model := agent.StreamFunc(func(_ context.Context, req agent.ModelRequest) (agent.AssistantStream, error) {
-			if !strings.HasPrefix(req.SystemPrompt, "original") || !strings.HasSuffix(req.SystemPrompt, "revise") {
-				t.Fatal(req.SystemPrompt)
-			}
+			requests = append(requests, req)
 			return offlineAnswer("ready"), nil
 		})
-		base := agent.AgentDefinition{Tools: []agent.ToolDefinition{{Name: "other"}}}
+		converted := 0
+		base := agent.AgentDefinition{SystemPrompt: "original", Tools: []agent.ToolDefinition{{Name: "other"}},
+			ConvertToLLM: func(ctx context.Context, messages []agent.Message) ([]agent.Message, error) {
+				converted++
+				return agent.DefaultConvertToLLM(ctx, messages)
+			},
+		}
 		if dynamic {
 			base.ModelResolver = func(context.Context, agent.ModelRef, agent.AgentSnapshot) (agent.StreamModel, error) {
 				return model, nil
@@ -110,24 +116,80 @@ func TestDraftCorrectionTextOnly(t *testing.T) {
 		} else {
 			base.Model = model
 		}
-		def := WithDraftCorrection(base, 0, func(context.Context, agent.AgentTurnContext, int) (DraftCorrection, error) {
+		def := WithDraftCorrection(base, 0, func(_ context.Context, _ agent.AgentTurnContext, left int) (DraftCorrection, error) {
+			if left == 0 {
+				return DraftCorrection{}, nil
+			}
 			return DraftCorrection{Instruction: "revise"}, nil
 		})
-		ctx := t.Context()
-		if _, err := def.FinishTurn(ctx, agent.AgentTurnContext{}); err != nil {
-			t.Fatal(err)
-		}
-		if tools, err := def.ResolveTools(ctx, agent.AgentSnapshot{}); err != nil || len(tools) != 0 {
-			t.Fatal(tools, err)
-		}
-		wrapped, _, err := def.ResolveModel(ctx, agent.AgentSnapshot{})
+		runner, err := agent.NewRunner(def)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream, err := wrapped.Stream(ctx, agent.ModelRequest{SystemPrompt: "original"})
-		if err != nil {
-			t.Fatal(err)
+		run := runner.Query(t.Context(), "question")
+		for range run.Events() {
 		}
-		stream.Close()
+		snapshot, err := run.Wait()
+		if err != nil || len(requests) != 2 || converted != 2 {
+			t.Fatal(err, len(requests), converted)
+		}
+		if requests[0].SystemPrompt != "original" || len(requests[0].Tools) != 1 || len(requests[1].Tools) != 0 ||
+			agent.GetCurrentSystemPrompt(snapshot.Messages) != "original" {
+			t.Fatal("correction escaped its model request")
+		}
+		prompt := requests[1].SystemPrompt
+		if !strings.HasPrefix(prompt, "original") || !strings.HasSuffix(prompt, "revise") || agent.GetCurrentSystemPrompt(requests[1].Messages) != prompt {
+			t.Fatal("provider transcript and request prompt diverged", prompt)
+		}
+	}
+}
+
+func TestDraftCorrectionRespectsReviewDuration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		def := WithDraftCorrection(agent.AgentDefinition{MaxTurns: 3}, 5*time.Second, func(_ context.Context, _ agent.AgentTurnContext, left int) (DraftCorrection, error) {
+			if left != 2 {
+				t.Fatal(left)
+			}
+			time.Sleep(6 * time.Second)
+			return DraftCorrection{Instruction: "verify"}, nil
+		})
+		if decision, err := def.FinishTurn(ctx, agent.AgentTurnContext{}); !errors.Is(err, ErrDraftCorrectionBudget) || decision.Action != "" {
+			t.Fatal("correction entered the deadline reserve", decision, err)
+		}
+		if def.ModelResolver != nil {
+			t.Fatal("default provider was replaced")
+		}
+	})
+}
+
+func TestDraftCorrectionRejectsPersistentToolOverride(t *testing.T) {
+	calls := 0
+	base := agent.AgentDefinition{
+		Tools: []agent.ToolDefinition{{Name: "other"}},
+		Model: agent.StreamFunc(func(_ context.Context, req agent.ModelRequest) (agent.AssistantStream, error) {
+			calls++
+			return offlineAnswer("draft"), nil
+		}),
+		PrepareRequest: func(_ context.Context, in agent.PrepareRequestContext) (*agent.AgentLoopTurnUpdate, error) {
+			if calls == 0 {
+				return &agent.AgentLoopTurnUpdate{Context: &in.Context}, nil
+			}
+			return nil, nil
+		},
+	}
+	def := WithDraftCorrection(base, 0, func(context.Context, agent.AgentTurnContext, int) (DraftCorrection, error) {
+		return DraftCorrection{Instruction: "text only"}, nil
+	})
+	runner, err := agent.NewRunner(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := runner.Query(t.Context(), "question")
+	for range run.Events() {
+	}
+	if _, err := run.Wait(); err == nil || calls != 1 {
+		t.Fatal("retained tools reached a restricted turn", calls, err)
 	}
 }

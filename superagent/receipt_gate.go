@@ -34,11 +34,20 @@ func (g *ReceiptGate[T]) TakeSteering(ctx context.Context, limit int) ([]T, erro
 		g.pending = g.pending[n:]
 		return items, nil
 	}
-	items, err := g.Poll(ctx, limit)
+	items, err := g.poll(ctx, limit)
 	if err != nil || len(items) != 0 {
 		g.blocked = true
 	}
-	return items, err
+	if err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// Check also polls from the finish hook, outside the worker's recovery boundary.
+func (g *ReceiptGate[T]) poll(ctx context.Context, limit int) (items []T, err error) {
+	defer catchControlPanic("steering", &err)
+	return g.Poll(ctx, limit)
 }
 
 // Check runs after ordinary turn hooks and before the worker's next poll.
@@ -48,7 +57,13 @@ func (g *ReceiptGate[T]) TakeSteering(ctx context.Context, limit int) ([]T, erro
 // scheduling continues. Propagate poll errors instead of assuming no input.
 func (g *ReceiptGate[T]) Check(ctx context.Context, turn agent.AgentTurnContext, accept func(*agent.ToolResultPayload) bool) (bool, error) {
 	m := turn.Message
-	if g.blocked || g.Goal == "" || accept == nil || m.Role != agent.RoleAssistant || m.StopReason != agent.StopReasonToolUse || m.ErrorMessage != "" {
+	if g.blocked || g.Goal == "" {
+		return false, nil
+	}
+	// The runtime can execute calls even with a non-tool stop reason.
+	// Unclassified operations invalidate the single-goal shortcut.
+	if accept == nil || m.Role != agent.RoleAssistant || m.StopReason != agent.StopReasonToolUse || m.ErrorMessage != "" {
+		g.blocked = len(m.ToolCalls) != 0 || len(turn.ToolResults) != 0
 		return false, nil
 	}
 	if len(m.ToolCalls) != 1 || len(turn.ToolResults) != 1 {
@@ -76,9 +91,12 @@ func (g *ReceiptGate[T]) Check(ctx context.Context, turn agent.AgentTurnContext,
 			return false, errors.New("superagent: receipt gate requires a positive steering limit")
 		}
 		items, err := g.TakeSteering(ctx, g.PollLimit)
-		if err != nil || len(items) != 0 {
-			g.pending = items
+		if err != nil {
 			return false, err
+		}
+		if len(items) != 0 {
+			g.pending = items
+			return false, nil
 		}
 	}
 	g.blocked = true

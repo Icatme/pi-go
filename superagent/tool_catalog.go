@@ -28,7 +28,10 @@ type ToolCatalog struct {
 // ToolDeclarationBytes measures the JSON declaration without executable
 // functions or local metadata. It is independent of the model's token limit.
 func ToolDeclarationBytes(t agent.ToolDefinition) (int, error) {
-	raw, err := json.Marshal(agent.ToolDeclaration{Name: t.Name, Description: t.Description, Parameters: t.Parameters})
+	raw, err := json.Marshal(agent.ToolDeclaration{
+		Name: t.Name, Description: t.Description, Parameters: t.Parameters,
+		OutputSchema: t.OutputSchema, ConstrainedSampling: t.ConstrainedSampling,
+	})
 	return len(raw), err
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Icatme/pi-go/agent"
+	"github.com/Icatme/pi-go/pkg/pigo"
 )
 
 func TestToolCatalogPlansWholeBundles(t *testing.T) {
@@ -46,8 +47,11 @@ func TestToolCatalogPlansWholeBundles(t *testing.T) {
 }
 
 func TestToolCatalogBoundaries(t *testing.T) {
-	tool := agent.ToolDefinition{Name: "tool", Description: "<example>", Parameters: map[string]any{"type": "object"}}
-	raw, _ := json.Marshal(agent.ToolDeclaration{Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters})
+	tool := agent.ToolDefinition{Name: "tool", Description: "<example>", Parameters: map[string]any{"type": "object"},
+		OutputSchema: map[string]any{"type": "string"}, ConstrainedSampling: &pigo.ToolConstrainedSampling{Type: "text"},
+		MaxArgumentBytes: 256, Label: "host-only"}
+	raw, _ := json.Marshal(agent.ToolDeclaration{Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters,
+		OutputSchema: tool.OutputSchema, ConstrainedSampling: tool.ConstrainedSampling})
 	n, err := ToolDeclarationBytes(tool)
 	if err != nil || n != len(raw) {
 		t.Fatal(n, err)

@@ -52,6 +52,8 @@ func TestParseWorkspaceHandoffBeforeCorrection(t *testing.T) {
 		`{"task":1,"Task":2,"upload":null,"mode":"analysis","parallel":null}`,
 		`{"task":1,"task":2,"upload":null,"mode":"analysis","parallel":null,"deliverables":null}`,
 		`{"task":1,"upload":null,"mode":"analysis","parallel":null,"deliverables":null,"extra":null}`,
+		`{"task":1,"upload":null,"mode":"analysis","parallel":null,"deliverables":["first",null]}`,
+		`{"task":1,"upload":null,"mode":"analysis","parallel":null,"Deliverables":null}`,
 	} {
 		if _, ok := ParseWorkspaceHandoff([]byte(raw), 1024); ok {
 			t.Fatal(raw)
@@ -60,6 +62,10 @@ func TestParseWorkspaceHandoffBeforeCorrection(t *testing.T) {
 	raw := []byte(`{"task":null,"upload":null,"mode":"conversation","parallel":false,"deliverables":null}`)
 	if h, ok := ParseWorkspaceHandoff(raw, len(raw)); !ok || h.Parallel == nil || *h.Parallel {
 		t.Fatal(h)
+	}
+	raw = []byte(`{"task":1,"upload":null,"mode":"analysis","parallel":null,"deliverables":[]}`)
+	if h, ok := ParseWorkspaceHandoff(raw, len(raw)); !ok || h.Deliverables == nil || len(h.Deliverables) != 0 {
+		t.Fatal("empty array must remain distinct from null", h)
 	}
 }
 
