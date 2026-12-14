@@ -369,6 +369,39 @@ shared SQLite has one leased owner on a local host. Capacity and restart time
 still grow with journal history. Journal compaction, automatic device scheduling,
 general Watchdog repair and real platform/device acceptance remain separate work.
 
+## Choosing tools and completing a foreground turn
+
+These helpers are opt-in. The host supplies current authorization, guarded
+executors and any application-specific checks. Keep the selection and
+observers local to one invocation.
+
+1. Measure stable definitions with `ToolDeclarationBytes`. Build a
+   `ToolCatalog` from the currently visible tools on each resolution. Call
+   `Plan` with the tool count and encoded byte limits, new selections and
+   the previous plan's `Active` slice. The returned `Names` select the
+   original definitions in order. Check `Omitted` before committing the
+   selection. A bundle either fits as a whole or yields its space to the
+   next choice. Recheck permission again when a tool runs.
+2. Declare a handoff with `WorkspaceLimits.Parameters` and convert it with
+   `agent/strictschema`. Check the original bytes using
+   `ParseWorkspaceHandoff`, including explicit nulls. Validate the offered
+   references against the schema, then use `Normalize` to check the mode,
+   deliverables and parallelism. The host binds the references to live data.
+3. Use `WithDraftCorrection` for one revision before delivery. The reviewer
+   supplies a trusted instruction and may select one read or terminal
+   handoff. A dynamic resolver can inspect `CorrectionTool(ctx)` to find
+   that tool even when the ordinary directory is full. A read needs another
+   turn for the final answer. Budget for it in the reviewer.
+4. If an authenticated tool receipt can settle a single goal, use
+   `ReceiptGate.Check` in the finish hook. Bind `TakeSteering` in place of
+   the worker's poll so new input is preserved when the shortcut is
+   declined. Render the final answer from the verified receipt.
+
+`ToolCallObserver` pairs top-level calls and results, including argument
+rejections that occurred before execution. `WorkerObserver` summarizes
+progress and settled receipts. Both expose counts without request content.
+The host decides which calls to exclude and where to store summaries.
+
 ## Independent analyses within a task
 
 Use [`AnalysisPool.Run`](analysis_example_test.go) for independent read-only
@@ -381,7 +414,8 @@ Create a pool once and share it across plans that draw from the same model
 budget. For example, a pool of six with `AnalysisPlan{Items: 10, Parallel: 3}`
 starts up to three analyses for this plan. As soon as one finishes, a free
 slot can take the next item. Both concurrency limits and the item count are
-in the range 1–64. Waiting for a pool slot holds no queue claim. Callbacks
+in the range 1–64. The pool attempts at most one claim per planned position.
+Waiting for a pool slot holds no queue claim. Callbacks
 must return before their slots can be reused. Avoid nested runs on the same
 pool that would wait for a slot held by the caller.
 

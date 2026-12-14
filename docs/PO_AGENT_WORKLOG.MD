@@ -4724,3 +4724,9 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added superagent.AnalysisPool for rolling per-plan concurrency under a shared budget. The host can use the in-memory default or bind an AnalysisQueue to its own authorized, durable plan. The ordered report preserves failed positions and marks UTF-8 truncation. Cancellation waits for callbacks to exit. The existing worker, journal and delivery protocols are unchanged.
 - Added an offline example, host contract and deterministic tests for refill, shared capacity, cancellation, restore, failed items, queue integrity and result bounds.
 - Windows validation passed with Go 1.26.4, go test and go vet for ./superagent/..., plus five focused race runs. A temporary consumer workspace and Go source overlay with Go 1.26.11 exercised the new pool through the existing analysis tests and nine isolated PostgreSQL 16 cases, including interrupted execution, ownership transfer and one final delivery. No permanent consumer dependency change, provider call or release.
+
+## 2026-12-14 Foreground tool selection, handoffs and execution feedback
+
+- Added opt-in SuperAgent helpers for atomic tool bundles, strict workspace handoffs, one draft correction, and receipt-based completion with steering preserved. Validation uses the existing JSON object checker before normalization. Tool and worker observers expose bounded, content-free summaries.
+- Limited analysis queue claims to the number of planned positions so completed work no longer waits for an extra slot. Added deterministic coverage for shared capacity and duplicate claims. Hosts still supply permissions, execution, storage and delivery.
+- Windows validation passed for go test and go vet on ./superagent/..., focused race tests and local integration with a consumer. No new dependencies, live provider requests, release tag or deployment.

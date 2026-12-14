@@ -42,7 +42,8 @@ type AnalysisResult struct {
 
 // AnalysisQueue binds one immutable plan to one authorized host execution.
 // Claim atomically reserves the next queued position, returning ok=false when
-// none remain. Finish commits exactly one claimed result. Both may be called
+// none remain. Run calls Claim at most Items times, so queues must not rely
+// on a final empty claim. Finish commits one claimed result. Both may be called
 // concurrently. Results returns a detached copy of all terminal results in
 // plan order, including those committed by an earlier owner. Incomplete plans
 // must return an error. Store the exact answer before report truncation.
@@ -95,10 +96,14 @@ func (p *AnalysisPool) Run(ctx context.Context, plan AnalysisPlan, analyze func(
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	claims := make([]analysisClaim, plan.Items)
+	// Reserve an attempt before waiting for capacity. Otherwise a finished
+	// plan may wait behind unrelated work just to discover an empty queue.
+	var remaining atomic.Int32
+	remaining.Store(int32(plan.Items))
 	var workers sync.WaitGroup
 	for range min(plan.Items, plan.Parallel, cap(p.slots)) {
 		workers.Go(func() {
-			for ctx.Err() == nil {
+			for ctx.Err() == nil && remaining.Add(-1) >= 0 {
 				// Acquire before claiming, so waiting for the shared budget
 				// never leaves an item marked running in durable storage.
 				select {

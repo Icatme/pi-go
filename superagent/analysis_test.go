@@ -133,6 +133,53 @@ func analysisAnswer(_ context.Context, i int) (superagent.AnalysisResult, error)
 	return superagent.AnalysisResult{Answer: fmt.Sprint(i)}, nil
 }
 
+func TestAnalysisPoolDoesNotWaitForAnotherSlotAfterFinalClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := analysisPool(t, 1)
+		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
+		first, second := make(chan error, 1), make(chan error, 1)
+		var claims int
+		q := completedAnalysisQueue([]superagent.AnalysisResult{{Answer: "0"}})
+		q.claim = func(context.Context) (int, bool, error) {
+			claims++
+			return 0, claims == 1, nil
+		}
+		q.finish = func(context.Context, int, superagent.AnalysisResult) error { return nil }
+		run := func(queue superagent.AnalysisQueue, release <-chan struct{}, done chan<- error) {
+			_, err := p.Run(t.Context(), superagent.AnalysisPlan{Items: 1, Parallel: 1, Queue: queue}, func(ctx context.Context, i int) (superagent.AnalysisResult, error) {
+				<-release
+				return analysisAnswer(ctx, i)
+			})
+			done <- err
+		}
+		go run(q, releaseFirst, first)
+		synctest.Wait()
+		go run(nil, releaseSecond, second)
+		synctest.Wait()
+		close(releaseFirst)
+		synctest.Wait()
+		finished := len(first) == 1
+		close(releaseSecond)
+		if err, other := <-first, <-second; !finished || err != nil || other != nil || claims != 1 {
+			t.Fatal("extra wait or claim after completing the plan", finished, claims, err, other)
+		}
+	})
+}
+
+func TestAnalysisPoolRejectsDuplicateWithinClaimBudget(t *testing.T) {
+	q := completedAnalysisQueue([]superagent.AnalysisResult{{Answer: "0"}, {Answer: "1"}})
+	q.claim = func(context.Context) (int, bool, error) { return 0, true, nil }
+	q.finish = func(context.Context, int, superagent.AnalysisResult) error { return nil }
+	var calls int
+	_, err := analysisPool(t, 1).Run(t.Context(), superagent.AnalysisPlan{Items: 2, Parallel: 1, Queue: q}, func(ctx context.Context, i int) (superagent.AnalysisResult, error) {
+		calls++
+		return analysisAnswer(ctx, i)
+	})
+	if err == nil || calls != 1 {
+		t.Fatal("duplicate claim reached the callback", calls, err)
+	}
+}
+
 func TestAnalysisPoolRestoresOnlyPendingPositions(t *testing.T) {
 	stored := []superagent.AnalysisResult{{Answer: "earlier"}, {Failed: true}, {}, {Answer: "other"}}
 	pending := true
@@ -200,7 +247,6 @@ func TestAnalysisPoolRejectsUnsafeQueueAndCallbackResults(t *testing.T) {
 		cause   error
 	}{
 		{"invalid position", analysisQueue{claim: func(context.Context) (int, bool, error) { return 1, true, nil }}, analysisAnswer, nil},
-		{"duplicate claim", analysisQueue{claim: claim, finish: finish}, analysisAnswer, nil},
 		{"changed result", changed, analysisAnswer, nil},
 		{"claim failure", analysisQueue{claim: func(context.Context) (int, bool, error) { return 0, false, lost }}, analysisAnswer, lost},
 		{"commit failure", analysisQueue{claim: claim, finish: func(context.Context, int, superagent.AnalysisResult) error { return lost }}, analysisAnswer, lost},
