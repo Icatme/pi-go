@@ -550,3 +550,24 @@ relaunch on disconnect. Use the client's full-grant Scope in BackgroundTool;
 credentials and raw tool output stay on the device. No listener, pairing,
 automatic device selection, fleet quota or production service is enabled.
 See [the device contract](device/README.md) and [M7a scope](../docs/superagent-m7a.md).
+
+## Zero-token routine wake gate
+
+Use [`RoutineGate`](routine_example_test.go) for host-scheduled or event-driven
+checks that should spend zero model tokens when nothing changed. The host
+retains its cron/timer scheduler, database locks, credentials and authorization;
+`RoutineGate` adds non-blocking overlap prevention, labeled untrusted wake
+payload framing and optional downstream target checks.
+
+- Return `RoutineWake{Wake: false}` from `probe` to exit with
+  `RoutineNoChange` without calling `wake` or any model.
+- Overlapping ticks on the same `RoutineGate`, or targets that report
+  `RoutineTargetBusy` / `RoutineTargetNeedsReview`, return `RoutineSkippedBusy`
+  or `RoutineSkippedNeedsReview` without running `probe`.
+- When `Label` or `Data` is supplied, `Trigger.Text` is encoded as a compact
+  JSON envelope with `"untrusted_routine_wake": true`, bounded by
+  `MaxTextBytes` (default 64 KiB) without silent truncation.
+- For `SuperAgent` hosts, `CheckRoutineTarget` inspects active/pending work and
+  review holds without mutating the journal, and `RunRoutine` checks readiness
+  before `probe` and atomically rechecks and admits under the coordinator lock
+  while keeping existing journal formats and recovery rules unchanged.

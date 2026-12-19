@@ -228,6 +228,10 @@ func (a *SuperAgent) submit(t Trigger, taskID string, threadEntry bool) (bool, e
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.submitLocked(t, taskID, threadEntry)
+}
+
+func (a *SuperAgent) submitLocked(t Trigger, taskID string, threadEntry bool) (bool, error) {
 	if a.fatal != nil {
 		return false, a.fatal
 	}
