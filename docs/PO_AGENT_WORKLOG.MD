@@ -4742,3 +4742,10 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 
 - Prepared the SuperAgent additions as a minor release. Updated the package version, example dependency and [release notes](releases/v0.25.0.md).
 - Checked version consistency, formatting and the release diff. Reused the preceding review results. No new test runs or uploaded packages.
+
+## 2026-12-19 Zero-token routine wake gate and release v0.26.0
+
+- Added opt-in `superagent.RoutineGate` (`NewRoutineGate`, `Run`) and coordinator helpers (`SuperAgent.CheckRoutineTarget`, `SuperAgent.RunRoutine`) for zero-token deterministic probes, non-blocking overlap prevention, labeled untrusted wake envelopes, and atomic target readiness checks (active work, pending controls, legacy/thread subscriptions and review holds) without changing journal formats or recovery rules.
+- Review remediation scoped legacy subscription checks to `!a.main.chatRouting`, ordered coordinator readiness checks ahead of host `CheckTarget`, matched `submitLocked` reply-echo/duplicate precedence, omitted blank text in structured envelopes, and added legacy `Open`, closed-coordinator and canceled-context regressions.
+- Verified with `gofmt`, `go vet ./superagent/...`, `go test -race -timeout 30s -v ./superagent -run Routine` (7/7 pass, 1.191s) and full `go test -timeout 120s ./superagent` (26.450s) with `GOWORK=off`.
+- Prepared the minor release `v0.26.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.26.0.md).
