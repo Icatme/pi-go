@@ -571,3 +571,15 @@ payload framing and optional downstream target checks.
   review holds without mutating the journal, and `RunRoutine` checks readiness
   before `probe` and atomically rechecks and admits under the coordinator lock
   while keeping existing journal formats and recovery rules unchanged.
+
+## Single-channel SSE streaming and optional MCP server
+
+- Use `ServeSSE` to emit typed JSON frames with standard `text/event-stream`
+  headers, serialized heartbeat keepalives, strict single-line ID/event
+  validation and explicit payload byte bounds. Use `ServeTaskProgressSSE` to
+  bridge `SuperAgent.Subscribe` directly to HTTP SSE, validating the task
+  subscription before committing HTTP 200 headers.
+- Import [`superagent/mcpserver`](mcpserver/README.md) to expose bounded
+  read-only `superagent_status` and `superagent_reports` tools (and opt-in
+  `superagent_submit` with a host-fixed `Source` and per-call `Authorize`
+  callback) over the official `modelcontextprotocol/go-sdk` server.
