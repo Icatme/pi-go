@@ -4749,3 +4749,10 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Review remediation scoped legacy subscription checks to `!a.main.chatRouting`, ordered coordinator readiness checks ahead of host `CheckTarget`, matched `submitLocked` reply-echo/duplicate precedence, omitted blank text in structured envelopes, and added legacy `Open`, closed-coordinator and canceled-context regressions.
 - Verified with `gofmt`, `go vet ./superagent/...`, `go test -race -timeout 30s -v ./superagent -run Routine` (7/7 pass, 1.191s) and full `go test -timeout 120s ./superagent` (26.450s) with `GOWORK=off`.
 - Prepared the minor release `v0.26.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.26.0.md).
+
+## 2026-12-19 SuperAgent SSE streaming, reverse MCP server, and release v0.27.0
+
+- Added `superagent.ServeSSE` and `superagent.ServeTaskProgressSSE` (`superagent/sse.go`) for standard single-channel HTTP Server-Sent Events with serialized heartbeat keepalives, strict single-line ID/event validation, explicit payload bounds, and pre-header task subscription validation.
+- Added opt-in `superagent/mcpserver` (`superagent/mcpserver/server.go`) built on the pinned official `github.com/modelcontextprotocol/go-sdk v1.8.0`, exposing read-only `superagent_status` and `superagent_reports` by default, opt-in `superagent_submit` with fixed host `Source`, and per-call `Authorize` checks without exposing private Worker transcripts or credentials.
+- Verified with `gofmt`, `go vet ./superagent/...`, `-race` tests on `superagent` SSE and `superagent/mcpserver`, and full `./superagent/...` test suite with `GOWORK=off`.
+- Prepared minor release `v0.27.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.27.0.md).
