@@ -2,7 +2,7 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/Icatme/pi-go.svg)](https://pkg.go.dev/github.com/Icatme/pi-go)
 [![Go version](https://img.shields.io/github/go-mod/go-version/Icatme/pi-go)](go.mod)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 Go libraries and a CLI for calling language models and building single-agent applications. `pi-go` reimplements the core semantics of [Pi AI](https://github.com/earendil-works/pi/tree/main/packages/ai), with a shared model/message API, streaming, tool calls, reasoning content, and cross-provider replay.
 
@@ -163,6 +163,10 @@ The test script checks the root and examples modules independently. The build sc
 
 ## License
 
-[MIT](LICENSE). The license retains the copyright notice for the original Pi AI
-code by Mario Zechner. Bundled QuickJS components retain their
+`pi-go` is available under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE).
+It permits commercial use subject to its terms and excludes Anthropic, PBC
+and the other parties defined in Section 2.
+
+The original Pi AI code by Mario Zechner remains under the MIT license
+included in [LICENSE](LICENSE). Bundled QuickJS components retain their
 [upstream license notices](codemode/internal/assets/SOURCE.md).

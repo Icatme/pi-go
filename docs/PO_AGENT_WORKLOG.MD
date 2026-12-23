@@ -4756,3 +4756,8 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added opt-in `superagent/mcpserver` (`superagent/mcpserver/server.go`) built on the pinned official `github.com/modelcontextprotocol/go-sdk v1.8.0`, exposing read-only `superagent_status` and `superagent_reports` by default, opt-in `superagent_submit` with fixed host `Source`, and per-call `Authorize` checks without exposing private Worker transcripts or credentials.
 - Verified with `gofmt`, `go vet ./superagent/...`, `-race` tests on `superagent` SSE and `superagent/mcpserver`, and full `./superagent/...` test suite with `GOWORK=off`.
 - Prepared minor release `v0.27.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.27.0.md).
+
+## 2026-12-23 Adopt MITNC-1.0 for pi-go
+
+- Updated the root license and README badge and terms using the [MITNC-1.0 template](https://github.com/the-shop/mitnc/blob/main/LICENSE). Preserved the full Pi AI MIT notice in the root license and left the QuickJS notices unchanged.
+- Compared the project terms with the template after substituting the copyright holder. Verified the Pi AI notice against the local upstream license, checked the README links and ran `git diff --check`. No Go code changed.
