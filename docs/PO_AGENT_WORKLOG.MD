@@ -4784,3 +4784,12 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added trusted-host `superagent.ExecutionEvent` and `Job.ObserveExecution` (`superagent/types.go`, `pi_adapter.go`, `execution_event_test.go`) exposing payload-free `turn_start`/`model_step`/`tool_start`/`tool_end`/`turn_end` telemetry with `ModelStepUsage`.
 - Verified with `-race` tests across `./agent`, `./agent/checkpoint`, `./agent/turnloop`, `./agent/session`, and `./superagent`, plus `go vet ./agent/... ./superagent/...`.
 - Prepared minor release `v0.30.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.30.0.md).
+
+
+## 2026-12-25 Audit fixes for pre-dispatch steering, steered metrics, checkpoint receipt tokens, and release v0.30.1
+
+- Preserved already-dequeued pre-dispatch steering messages on early returns (`recordJournal` error, `FinishTurn` error, `TurnActionEnd`) in `agent/engine.go`.
+- Added engine-owned `AgentEvent.Provenance` (`agent/types.go`, `agent/engine.go`) preserving `ToolResult` positional compatibility; updated `superagent/pi_adapter.go` and `superagent/execution_metrics.go` so `skipped_by_steering` tool events do not poison worker status (`completed_with_tool_errors` / `NeedsReview`) or `ToolCallObserver` attempt metrics.
+- Rebased `ToolReceipt.Token` and non-zero `ParentToken` in `agent/checkpoint/runner.go` (`appendReceipts`) across `Run` + `Resume` and enforced unique non-zero receipt tokens with `ParentToken < Token` in `agent/checkpoint/codec.go`.
+- Verified with `go test -race -count=1 ./agent ./agent/checkpoint ./agent/session ./superagent` and `go vet ./agent/... ./superagent/...`.
+- Prepared patch release `v0.30.1`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.30.1.md).
