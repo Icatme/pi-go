@@ -663,12 +663,13 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				}
 			}
 			explicitContinuation = false
-			if !firstTurn {
+			wasFirstTurn := firstTurn
+			if !wasFirstTurn {
 				emitEvent(emit, AgentEvent{Type: EventTurnStart})
 			}
 			runtimeState.turnEnded = false
 			firstTurn = false
-			if !firstTurn && len(pendingMessages) > 0 {
+			if !wasFirstTurn && len(pendingMessages) > 0 {
 				identicalToolCalls.reset()
 			}
 			appended := appendMessagesWithEvents(snapshot, pendingMessages, emit)
@@ -1913,24 +1914,24 @@ func canonicalIdenticalToolCallKey(call ToolCall, payload *ToolResultPayload) st
 }
 
 func canonicalToolResultFingerprint(payload *ToolResultPayload) string {
-	var b strings.Builder
+	h := sha256.New()
 	for i, part := range payload.Content {
 		if i > 0 {
-			b.WriteByte('\x1f')
+			_, _ = h.Write([]byte{'\x1f'})
 		}
-		b.WriteString(string(part.Type))
-		b.WriteByte(':')
+		_, _ = h.Write([]byte(part.Type))
+		_, _ = h.Write([]byte{':'})
 		switch part.Type {
 		case PartTypeText:
-			b.WriteString(normalizeVolatileJSONText(part.Text))
+			_, _ = h.Write([]byte(normalizeVolatileJSONText(part.Text)))
 		default:
-			b.WriteString(part.MIMEType)
-			b.WriteByte(':')
+			_, _ = h.Write([]byte(part.MIMEType))
+			_, _ = h.Write([]byte{':'})
 			sum := sha256.Sum256([]byte(part.Data))
-			b.WriteString(fmt.Sprintf("%x", sum[:8]))
+			_, _ = h.Write(sum[:8])
 		}
 	}
-	return b.String()
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 func normalizeVolatileJSONText(raw string) string {
