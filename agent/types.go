@@ -235,7 +235,10 @@ type ToolResult struct {
 // It is audit metadata, not authority to execute or retry a tool.
 type ToolResultProvenance string
 
-const ToolResultProvenanceGenerationFailedUnexecuted ToolResultProvenance = "generation_failed_unexecuted"
+const (
+	ToolResultProvenanceGenerationFailedUnexecuted ToolResultProvenance = "generation_failed_unexecuted"
+	ToolResultProvenanceSkippedBySteering          ToolResultProvenance = "skipped_by_steering"
+)
 
 // ToolResultPayload stores tool-result specific message data.
 type ToolResultPayload struct {
@@ -583,10 +586,27 @@ type AgentTurnContext struct {
 // request is started.
 type PrepareNextTurnContext = AgentTurnContext
 
+// RunLimits bounds cumulative token usage and elapsed wall time for one run.
+// Zero fields disable the corresponding bound.
+type RunLimits struct {
+	MaxTotalTokens int64         `json:"max_total_tokens,omitempty"`
+	MaxInputTokens int64         `json:"max_input_tokens,omitempty"`
+	MaxDuration    time.Duration `json:"max_duration_ns,omitempty"`
+}
+
+// LoopGuard detects and stops repeated failing tool calls within one run.
+// Zero fields disable the corresponding check.
+type LoopGuard struct {
+	MaxRepeatedFailedCalls int `json:"max_repeated_failed_calls,omitempty"`
+}
+
 // AgentLoopTurnUpdate replaces selected state used by the next turn. A nil
-// field preserves the current value.
+// field preserves the current value. Setting SystemPrompt or Messages without
+// Context updates only those fields while preserving AgentDefinition.ToolResolver.
 type AgentLoopTurnUpdate struct {
 	Context       *AgentContext  `json:"context,omitempty"`
+	SystemPrompt  *string        `json:"system_prompt,omitempty"`
+	Messages      *[]Message     `json:"messages,omitempty"`
 	Model         StreamModel    `json:"-"`
 	ModelRef      *ModelRef      `json:"model,omitempty"`
 	ThinkingLevel *ThinkingLevel `json:"thinking_level,omitempty"`

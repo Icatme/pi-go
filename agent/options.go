@@ -20,9 +20,10 @@ type AgentOptions struct {
 	Stream                StreamFunc              `json:"-"`
 	ConvertToLLM          ConvertToLLM            `json:"-"`
 	TransformContext      TransformContext        `json:"-"`
-	SteeringMode          QueueMode               `json:"steering_mode,omitempty"`
-	FollowUpMode          QueueMode               `json:"follow_up_mode,omitempty"`
-	ThinkingBudgets       ThinkingBudgets         `json:"thinking_budgets,omitempty"`
+	SteeringMode            QueueMode               `json:"steering_mode,omitempty"`
+	FollowUpMode            QueueMode               `json:"follow_up_mode,omitempty"`
+	SteerBeforeToolDispatch bool                    `json:"steer_before_tool_dispatch,omitempty"`
+	ThinkingBudgets         ThinkingBudgets         `json:"thinking_budgets,omitempty"`
 	Transport             Transport               `json:"transport,omitempty"`
 	MaxRetryDelayMs       int                     `json:"max_retry_delay_ms,omitempty"`
 	ToolExecution         ToolExecutionMode       `json:"tool_execution,omitempty"`
@@ -33,8 +34,10 @@ type AgentOptions struct {
 	PrepareNextTurn       PrepareNextTurnHook     `json:"-"`
 	PrepareRequest        PrepareRequestHook      `json:"-"`
 	OnProviderStreamEvent ProviderStreamEventHook `json:"-"`
-	FinishTurn            FinishTurnHook          `json:"-"`
-	MaxTurns              int                     `json:"max_turns,omitempty"`
+	FinishTurn              FinishTurnHook          `json:"-"`
+	MaxTurns                int                     `json:"max_turns,omitempty"`
+	RunLimits               RunLimits               `json:"run_limits,omitempty"`
+	LoopGuard               LoopGuard               `json:"loop_guard,omitempty"`
 }
 
 // NewAgentWithOptions creates an Agent from a higher-level AgentOptions contract.
@@ -72,9 +75,12 @@ func (o AgentOptions) build() (AgentDefinition, AgentSnapshot) {
 		OnProviderStreamEvent: o.OnProviderStreamEvent,
 		FinishTurn:            o.FinishTurn,
 		ToolExecution:         o.ToolExecution,
-		SteeringMode:          o.SteeringMode,
-		FollowUpMode:          o.FollowUpMode,
-		MaxTurns:              o.MaxTurns,
+		SteeringMode:            o.SteeringMode,
+		FollowUpMode:            o.FollowUpMode,
+		SteerBeforeToolDispatch: o.SteerBeforeToolDispatch,
+		MaxTurns:                o.MaxTurns,
+		RunLimits:               o.RunLimits,
+		LoopGuard:               o.LoopGuard,
 	}
 
 	snapshot := AgentSnapshot{

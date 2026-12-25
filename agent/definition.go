@@ -27,10 +27,13 @@ type AgentDefinition struct {
 	PrepareRequest        PrepareRequestHook      `json:"-"`
 	OnProviderStreamEvent ProviderStreamEventHook `json:"-"`
 	FinishTurn            FinishTurnHook          `json:"-"`
-	ToolExecution         ToolExecutionMode       `json:"tool_execution,omitempty"`
-	SteeringMode          QueueMode               `json:"steering_mode,omitempty"`
-	FollowUpMode          QueueMode               `json:"follow_up_mode,omitempty"`
-	MaxTurns              int                     `json:"max_turns,omitempty"`
+	ToolExecution           ToolExecutionMode       `json:"tool_execution,omitempty"`
+	SteeringMode            QueueMode               `json:"steering_mode,omitempty"`
+	FollowUpMode            QueueMode               `json:"follow_up_mode,omitempty"`
+	SteerBeforeToolDispatch bool                    `json:"steer_before_tool_dispatch,omitempty"`
+	MaxTurns                int                     `json:"max_turns,omitempty"`
+	RunLimits               RunLimits               `json:"run_limits,omitempty"`
+	LoopGuard               LoopGuard               `json:"loop_guard,omitempty"`
 }
 
 // Validate returns a copy of the definition with defaults applied.
@@ -50,6 +53,12 @@ func (d AgentDefinition) Validate() (AgentDefinition, error) {
 	}
 	if d.MaxTurns == 0 {
 		d.MaxTurns = 20
+	}
+	if d.RunLimits.MaxTotalTokens < 0 || d.RunLimits.MaxInputTokens < 0 || d.RunLimits.MaxDuration < 0 {
+		return AgentDefinition{}, ErrRunBudgetExceeded
+	}
+	if d.LoopGuard.MaxRepeatedFailedCalls < 0 {
+		return AgentDefinition{}, ErrRepeatedToolCallLoop
 	}
 	if d.ThinkingLevel == "" {
 		d.ThinkingLevel = ThinkingOff

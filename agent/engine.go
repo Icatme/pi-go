@@ -584,6 +584,9 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 		turn = 1
 	}
 	var overrides turnOverrides
+	runStartedAt := time.Now()
+	var cumulativeTotalTokens, cumulativeInputTokens int64
+	failedToolCalls := make(map[string]int)
 	lastCompletedTurn := executionState.completedTurn
 	explicitContinuation := false
 	prepareNextTurn := executionState.prepareNextTurn
@@ -623,6 +626,10 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 		for hasMoreToolCalls || len(pendingMessages) > 0 {
 			if definition.MaxTurns > 0 && turn > definition.MaxTurns {
 				err := fmt.Errorf("%w: %d", ErrMaxTurnsExceeded, definition.MaxTurns)
+				snapshot.Error = err.Error()
+				return snapshot, newMessages, err
+			}
+			if err := checkRunLimits(definition.RunLimits, runStartedAt, cumulativeTotalTokens, cumulativeInputTokens); err != nil {
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
 			}
@@ -690,7 +697,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				newMessages = append(newMessages, declared...)
 				transcript = append(transcript, cloneMessages(declared)...)
 			}
-			if overrides.context == nil && GetCurrentSystemMessage(snapshot.Messages) != nil {
+			if overrides.context == nil && overrides.systemPrompt == nil && GetCurrentSystemMessage(snapshot.Messages) != nil {
 				snapshot.SystemPrompt = GetCurrentSystemPrompt(snapshot.Messages)
 			}
 			if resolvedDefinition.PrepareRequest != nil {
@@ -730,6 +737,10 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
 			}
+			if stepUsage != nil && stepUsage.UsageKnown {
+				cumulativeTotalTokens = saturatingAddInt64(cumulativeTotalTokens, stepUsage.TotalTokens)
+				cumulativeInputTokens = saturatingAddInt64(cumulativeInputTokens, stepUsage.InputTokens)
+			}
 			newMessages = append(newMessages, cloneMessage(assistantMessage))
 			transcript = append(transcript, cloneMessage(assistantMessage))
 
@@ -766,9 +777,23 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				return snapshot, newMessages, err
 			}
 
-			var toolBatch executedToolBatch
+			var (
+				toolBatch  executedToolBatch
+				preSteered []Message
+			)
 			if assistantMessage.StopReason == StopReasonLength && len(assistantMessage.ToolCalls) > 0 {
 				toolBatch = e.failTruncatedToolCalls(snapshot, assistantMessage.ToolCalls, emit)
+			} else if resolvedDefinition.SteerBeforeToolDispatch && hooks.GetSteeringMessages != nil && len(assistantMessage.ToolCalls) > 0 {
+				preSteered, err = dequeueHookMessages(ctx, hooks.GetSteeringMessages)
+				if err != nil {
+					snapshot.Error = err.Error()
+					return snapshot, newMessages, err
+				}
+				if len(preSteered) > 0 {
+					toolBatch = e.skipToolCallsForSteering(snapshot, assistantMessage.ToolCalls, emit)
+				} else {
+					toolBatch, err = e.executeToolCalls(ctx, resolvedDefinition, snapshot, assistantMessage, tools, emit, hooks.ToolGate)
+				}
 			} else {
 				toolBatch, err = e.executeToolCalls(ctx, resolvedDefinition, snapshot, assistantMessage, tools, emit, hooks.ToolGate)
 			}
@@ -784,14 +809,18 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
 			}
+			var loopGuardErr error
+			if err == nil && len(preSteered) == 0 && assistantMessage.StopReason != StopReasonLength && resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls > 0 {
+				loopGuardErr = trackRepeatedFailedToolCalls(failedToolCalls, assistantMessage.ToolCalls, toolBatch.messages, resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls)
+			}
 			turnContext := AgentTurnContext{
 				Message: cloneMessage(assistantMessage), ToolResults: cloneMessages(toolBatch.messages),
 				Context: buildAgentContext(resolvedDefinition, *snapshot, tools), NewMessages: cloneMessages(newMessages),
 				StepUsage: cloneModelStepUsage(stepUsage),
 			}
 			decision, finishErr := finishAgentTurn(ctx, resolvedDefinition, turnContext, emit, runtimeState)
-			if err != nil || finishErr != nil {
-				err = errors.Join(err, finishErr)
+			if err != nil || finishErr != nil || loopGuardErr != nil {
+				err = errors.Join(err, finishErr, loopGuardErr)
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
 			}
@@ -803,11 +832,15 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 			}
 			explicitContinuation = decision.Action == TurnActionContinue
 
-			hasMoreToolCalls = len(assistantMessage.ToolCalls) > 0 && !toolBatch.terminate
-			pendingMessages, err = dequeueHookMessages(ctx, hooks.GetSteeringMessages)
-			if err != nil {
-				snapshot.Error = err.Error()
-				return snapshot, newMessages, err
+			hasMoreToolCalls = len(assistantMessage.ToolCalls) > 0 && !toolBatch.terminate && len(preSteered) == 0
+			if len(preSteered) > 0 {
+				pendingMessages = preSteered
+			} else {
+				pendingMessages, err = dequeueHookMessages(ctx, hooks.GetSteeringMessages)
+				if err != nil {
+					snapshot.Error = err.Error()
+					return snapshot, newMessages, err
+				}
 			}
 			if hasMoreToolCalls || len(pendingMessages) > 0 {
 				explicitContinuation = false
@@ -1726,8 +1759,106 @@ func (e *Engine) failUnexecutedToolCalls(snapshot *AgentSnapshot, calls []ToolCa
 	return executedToolBatch{messages: messages}
 }
 
+func (e *Engine) skipToolCallsForSteering(snapshot *AgentSnapshot, calls []ToolCall, emit EventSink) executedToolBatch {
+	const reason = "tool execution skipped because a newer user instruction arrived"
+	messages := make([]Message, 0, len(calls))
+	for _, original := range calls {
+		call := cloneToolCall(original)
+		emitToolExecutionStart(emit, call, nil)
+		execInfo := ToolExecutionInfo{Local: ToolLocalNotStarted, Remote: ToolRemoteNotDispatched}
+		failure := &ToolFailure{Code: ToolFailureCanceled}
+		result := errorToolResult(reason)
+		result.Execution = &execInfo
+		result.Failure = failure
+		emitEvent(emit, AgentEvent{
+			Type:               EventToolExecutionEnd,
+			ToolCall:           &call,
+			ToolCallID:         call.ID,
+			OriginalToolCallID: call.OriginalID,
+			ToolName:           call.Name,
+			Execution:          &execInfo,
+			Failure:            failure,
+			ToolResult:         &result,
+			IsError:            true,
+		})
+		message := NewToolResultMessage(call, result, true)
+		message.ToolResult.Provenance = ToolResultProvenanceSkippedBySteering
+		snapshot.Messages = append(snapshot.Messages, message)
+		messages = append(messages, message)
+		msg := cloneMessage(message)
+		emitEvent(emit, AgentEvent{Type: EventMessageStart, Message: &msg})
+		emitEvent(emit, AgentEvent{Type: EventMessageEnd, Message: &msg})
+	}
+	return executedToolBatch{messages: messages}
+}
+
+func checkRunLimits(limits RunLimits, startedAt time.Time, totalTokens, inputTokens int64) error {
+	if limits.MaxDuration > 0 && time.Since(startedAt) >= limits.MaxDuration {
+		return fmt.Errorf("%w: duration exceeded %v", ErrRunBudgetExceeded, limits.MaxDuration)
+	}
+	if limits.MaxTotalTokens > 0 && totalTokens >= limits.MaxTotalTokens {
+		return fmt.Errorf("%w: total tokens %d reached limit %d", ErrRunBudgetExceeded, totalTokens, limits.MaxTotalTokens)
+	}
+	if limits.MaxInputTokens > 0 && inputTokens >= limits.MaxInputTokens {
+		return fmt.Errorf("%w: input tokens %d reached limit %d", ErrRunBudgetExceeded, inputTokens, limits.MaxInputTokens)
+	}
+	return nil
+}
+
+func saturatingAddInt64(a, b int64) int64 {
+	if b <= 0 {
+		return a
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	if a > maxInt64-b {
+		return maxInt64
+	}
+	return a + b
+}
+
+func trackRepeatedFailedToolCalls(counts map[string]int, calls []ToolCall, toolMessages []Message, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	for i, call := range calls {
+		if i >= len(toolMessages) {
+			break
+		}
+		payload := toolMessages[i].ToolResult
+		if payload == nil || !payload.IsError || payload.Provenance != "" {
+			continue
+		}
+		key := canonicalFailedToolCallKey(call)
+		counts[key]++
+		if counts[key] >= limit {
+			return fmt.Errorf("%w: tool %q failed %d times with identical arguments", ErrRepeatedToolCallLoop, call.Name, counts[key])
+		}
+	}
+	return nil
+}
+
+func canonicalFailedToolCallKey(call ToolCall) string {
+	raw := bytes.TrimSpace(call.Arguments)
+	if len(raw) == 0 && len(call.ParsedArgs) > 0 {
+		if encoded, err := json.Marshal(call.ParsedArgs); err == nil {
+			raw = encoded
+		}
+	} else if len(raw) > 0 {
+		var parsed any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if dec.Decode(&parsed) == nil {
+			if canonical, err := json.Marshal(parsed); err == nil {
+				raw = canonical
+			}
+		}
+	}
+	return call.Name + "\x00" + string(raw)
+}
+
 type turnOverrides struct {
 	context       *AgentContext
+	systemPrompt  *string
 	model         StreamModel
 	modelRef      *ModelRef
 	thinkingLevel *ThinkingLevel
@@ -1737,8 +1868,17 @@ func (o *turnOverrides) merge(update *AgentLoopTurnUpdate, snapshot *AgentSnapsh
 	if update.Context != nil {
 		context := cloneAgentContext(*update.Context)
 		o.context = &context
+		o.systemPrompt = nil
 		snapshot.SystemPrompt = context.SystemPrompt
 		snapshot.Messages = cloneMessages(context.Messages)
+	}
+	if update.SystemPrompt != nil {
+		prompt := *update.SystemPrompt
+		o.systemPrompt = &prompt
+		snapshot.SystemPrompt = prompt
+	}
+	if update.Messages != nil {
+		snapshot.Messages = cloneMessages(*update.Messages)
 	}
 	if update.Model != nil {
 		o.model = update.Model
@@ -1760,6 +1900,10 @@ func (o turnOverrides) apply(definition AgentDefinition, snapshot *AgentSnapshot
 		definition.Tools = cloneTools(o.context.Tools)
 		definition.ToolResolver = nil
 		snapshot.SystemPrompt = o.context.SystemPrompt
+	}
+	if o.systemPrompt != nil {
+		definition.SystemPrompt = *o.systemPrompt
+		snapshot.SystemPrompt = *o.systemPrompt
 	}
 	if o.model != nil {
 		definition.Model = o.model

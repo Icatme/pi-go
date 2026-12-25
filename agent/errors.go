@@ -18,6 +18,10 @@ var (
 	ErrCannotContinueFromAssistant = errors.New("agent: cannot continue from assistant message")
 	// ErrMaxTurnsExceeded indicates that a run exceeded its configured turn budget.
 	ErrMaxTurnsExceeded = errors.New("agent: maximum turns exceeded")
+	// ErrRunBudgetExceeded indicates that a run exceeded its configured token or duration limit.
+	ErrRunBudgetExceeded = errors.New("agent: run budget exceeded")
+	// ErrRepeatedToolCallLoop indicates that identical failing tool calls repeated past the configured guard.
+	ErrRepeatedToolCallLoop = errors.New("agent: repeated failed tool call loop detected")
 	// ErrPendingToolCallsRequireResume prevents a normal run from bypassing an outstanding tool batch.
 	ErrPendingToolCallsRequireResume = errors.New("agent: pending tool calls require explicit resume")
 	// ErrToolGateRequired prevents pending tool execution without an explicit gate decision.
