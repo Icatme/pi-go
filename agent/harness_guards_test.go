@@ -240,3 +240,69 @@ func TestTurnUpdateSystemPromptPreservesToolResolver(t *testing.T) {
 		t.Fatalf("expected ToolResolver called on both turns, got %d", resolveCalls.Load())
 	}
 }
+
+func TestSteerBeforeToolDispatchPreservesInputOnEarlyReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		finishErr error
+		action    AgentTurnAction
+	}{
+		{name: "turn_action_end", action: TurnActionEnd},
+		{name: "finish_turn_error", finishErr: errors.New("finish failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steered atomic.Bool
+			model := StreamFunc(func(_ context.Context, _ ModelRequest) (AssistantStream, error) {
+				steered.Store(true)
+				return &usageTestAssistantStream{message: Message{
+					Role:       RoleAssistant,
+					StopReason: StopReasonToolUse,
+					ToolCalls:  []ToolCall{{ID: "c1", Name: "send_msg", Arguments: json.RawMessage(`{"text":"old"}`)}},
+				}}, nil
+			})
+			runner, err := NewRunner(AgentDefinition{
+				Name:                    "pre-steer-early",
+				Model:                   model,
+				SteerBeforeToolDispatch: true,
+				Tools: []ToolDefinition{{
+					Name:       "send_msg",
+					Parameters: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+					Execute:    func(context.Context, ToolExecutionContext) (ToolResult, error) { return ToolResult{}, nil },
+				}},
+				FinishTurn: func(context.Context, AgentTurnContext) (AgentTurnDecision, error) {
+					return AgentTurnDecision{Action: tc.action}, tc.finishErr
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream := runner.RunWithHooks(t.Context(), AgentSnapshot{}, []Message{NewUserTextMessage("send old")}, LoopHooks{
+				GetSteeringMessages: func(context.Context) ([]Message, error) {
+					if steered.Swap(false) {
+						return []Message{NewUserTextMessage("do not lose this")}, nil
+					}
+					return nil, nil
+				},
+			})
+			for range stream.Events() {
+			}
+			snap, err := stream.Wait()
+			if tc.finishErr != nil {
+				if !errors.Is(err, tc.finishErr) {
+					t.Fatalf("err=%v want %v", err, tc.finishErr)
+				}
+			} else if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			var foundSteering bool
+			for _, m := range snap.Messages {
+				if m.Role == RoleUser && len(m.Parts) > 0 && m.Parts[0].Text == "do not lose this" {
+					foundSteering = true
+				}
+			}
+			if !foundSteering {
+				t.Fatalf("dequeued pre-dispatch steering message was lost: %+v", snap.Messages)
+			}
+		})
+	}
+}

@@ -242,8 +242,9 @@ const (
 
 // ToolResultPayload stores tool-result specific message data.
 type ToolResultPayload struct {
-	// Provenance is set only by the runtime's generation-failure path. Unknown or
-	// absent values remain model-visible; older histories are not guessed from text.
+	// Provenance is set only by runtime-synthesized unexecuted tool results
+	// (generation failure or pre-dispatch steering skip). Unknown or absent
+	// values remain model-visible; older histories are not guessed from text.
 	Provenance         ToolResultProvenance `json:"provenance,omitempty"`
 	ToolCallID         string               `json:"tool_call_id"`
 	OriginalToolCallID string               `json:"original_tool_call_id,omitempty"`
@@ -429,9 +430,10 @@ type AgentEvent struct {
 	OriginalToolCallID string             `json:"original_tool_call_id,omitempty"`
 	ToolName           string             `json:"tool_name,omitempty"`
 	ParentToolCallID   string             `json:"parent_tool_call_id,omitempty"`
-	Execution          *ToolExecutionInfo `json:"execution,omitempty"`
-	Failure            *ToolFailure       `json:"failure,omitempty"`
-	Args               any                `json:"args,omitempty"`
+	Execution          *ToolExecutionInfo   `json:"execution,omitempty"`
+	Failure            *ToolFailure         `json:"failure,omitempty"`
+	Provenance         ToolResultProvenance `json:"provenance,omitempty"`
+	Args               any                  `json:"args,omitempty"`
 	ToolResult         *ToolResult        `json:"tool_result,omitempty"`
 	PartialToolResult  *ToolResult        `json:"partial_tool_result,omitempty"`
 	ToolMessages       []Message          `json:"tool_messages,omitempty"`

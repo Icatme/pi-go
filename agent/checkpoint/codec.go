@@ -392,15 +392,21 @@ func validateEnvelope(envelope checkpointEnvelope) error {
 			return fmt.Errorf("%w: active interrupt already has a decision", ErrInvalidCheckpoint)
 		}
 	}
-	if len(envelope.Receipts) > 4096 {
+	if len(envelope.Receipts) > maxCheckpointReceipts {
 		return fmt.Errorf("%w: too many stored receipts", ErrInvalidCheckpoint)
 	}
+	seenReceiptTokens := make(map[uint64]struct{}, len(envelope.Receipts))
 	for _, receipt := range envelope.Receipts {
-		if receipt.Token == 0 || strings.TrimSpace(receipt.Domain) == "" || len(receipt.Domain) > 128 || !utf8.ValidString(receipt.Domain) ||
+		if receipt.Token == 0 || (receipt.ParentToken != 0 && receipt.ParentToken >= receipt.Token) ||
+			strings.TrimSpace(receipt.Domain) == "" || len(receipt.Domain) > 128 || !utf8.ValidString(receipt.Domain) ||
 			len(receipt.CallID) > 4096 || !utf8.ValidString(receipt.CallID) ||
 			strings.TrimSpace(receipt.ToolName) == "" || len(receipt.ToolName) > 4096 || !utf8.ValidString(receipt.ToolName) {
 			return fmt.Errorf("%w: invalid stored tool receipt", ErrInvalidCheckpoint)
 		}
+		if _, duplicate := seenReceiptTokens[receipt.Token]; duplicate {
+			return fmt.Errorf("%w: duplicate stored tool receipt token %d", ErrInvalidCheckpoint, receipt.Token)
+		}
+		seenReceiptTokens[receipt.Token] = struct{}{}
 	}
 	return nil
 }

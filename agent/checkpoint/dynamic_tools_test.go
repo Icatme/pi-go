@@ -183,6 +183,9 @@ func TestDynamicToolsRestartApproveWithReceipts(t *testing.T) {
 	if len(out2.Receipts) != 2 || out2.Receipts[1].ToolName != "create_follow_up" || !out2.Receipts[1].Committed || !out2.Receipts[1].Completed {
 		t.Fatalf("expected committed create_follow_up receipt, got %+v", out2.Receipts)
 	}
+	if out2.Receipts[0].Token != 1 || out2.Receipts[1].Token != 2 {
+		t.Fatalf("expected monotonic unique receipt tokens [1, 2], got %+v", out2.Receipts)
+	}
 }
 
 func TestDynamicToolsSchemaDriftInvalidatesStaleApproval(t *testing.T) {
@@ -418,6 +421,37 @@ func TestCheckpointReceiptGuardedFailureBecomesIndeterminate(t *testing.T) {
 	}
 	if len(out2.Receipts) != 1 || out2.Receipts[0].ToolName != "create_follow_up" || !out2.Receipts[0].Committed {
 		t.Fatalf("expected committed receipt preserved on indeterminate outcome, got %+v", out2.Receipts)
+	}
+}
+
+func TestAppendReceiptsRebasesParentTokensAndCodecRejectsDuplicates(t *testing.T) {
+	existing := []ToolReceipt{
+		{Token: 1, Domain: "tool", CallID: "c1", ToolName: "discover", Completed: true},
+		{Token: 2, ParentToken: 1, Domain: "tool", CallID: "c1-a", ToolName: "sub", Completed: true},
+	}
+	added := []ToolReceipt{
+		{Token: 1, Domain: "tool", CallID: "c2", ToolName: "write", Committed: true, Completed: true},
+		{Token: 2, ParentToken: 1, Domain: "tool", CallID: "c2-a", ToolName: "child", Completed: true},
+	}
+	combined := appendReceipts(existing, added)
+	if len(combined) != 4 || combined[2].Token != 3 || combined[2].ParentToken != 0 || combined[3].Token != 4 || combined[3].ParentToken != 3 {
+		t.Fatalf("unexpected rebased receipts: %+v", combined)
+	}
+
+	dupEnvelope := checkpointEnvelope{
+		Kind:              checkpointEnvelopeKind,
+		Version:           checkpointEnvelopeVersion,
+		CheckpointID:      "cp-dup-receipt",
+		DefinitionVersion: "v1",
+		Revision:          1,
+		Status:            StatusCompleted,
+		Receipts: []ToolReceipt{
+			{Token: 1, Domain: "tool", CallID: "c1", ToolName: "a", Completed: true},
+			{Token: 1, Domain: "tool", CallID: "c2", ToolName: "b", Completed: true},
+		},
+	}
+	if err := validateEnvelope(dupEnvelope); !errors.Is(err, ErrInvalidCheckpoint) {
+		t.Fatalf("expected duplicate receipt token to fail validation, got %v", err)
 	}
 }
 

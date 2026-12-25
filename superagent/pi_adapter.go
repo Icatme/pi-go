@@ -302,17 +302,18 @@ func collectPiRunObserved(ctx context.Context, stream *agent.RunStream, notify f
 				IsChildTool: event.ParentToolCallID != "",
 			})
 		case agent.EventToolExecutionEnd:
+			steeredSkip := event.Provenance == agent.ToolResultProvenanceSkippedBySteering
 			// Top-level end events carry the model's ToolCall. Child events
 			// omit it even when the parent model call has an empty ID.
-			if event.ToolCall != nil {
+			if event.ToolCall != nil && !steeredSkip {
 				run.finishedTopLevelCalls++
 			}
-			isErr := event.IsError || event.ToolErr != nil || event.Failure != nil
+			isErr := !steeredSkip && (event.IsError || event.ToolErr != nil || event.Failure != nil)
 			if isErr {
 				run.toolErrors = true
 			}
 			if r := event.ToolResult; r != nil {
-				if r.IsError {
+				if !steeredSkip && r.IsError {
 					isErr = true
 					run.toolErrors = true
 				}

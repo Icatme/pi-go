@@ -114,7 +114,8 @@ func (o *ToolCallObserver) FinishTurn(_ context.Context, turn agent.AgentTurnCon
 			}
 			continue
 		}
-		if result.Provenance == agent.ToolResultProvenanceGenerationFailedUnexecuted {
+		if result.Provenance == agent.ToolResultProvenanceGenerationFailedUnexecuted ||
+			result.Provenance == agent.ToolResultProvenanceSkippedBySteering {
 			continue
 		}
 		if metrics.ToolAttempts == 0 && !o.firstMissing {

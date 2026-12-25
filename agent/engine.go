@@ -778,18 +778,22 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 			}
 
 			var (
-				toolBatch  executedToolBatch
-				preSteered []Message
+				toolBatch      executedToolBatch
+				preSteeredUsed bool
 			)
 			if assistantMessage.StopReason == StopReasonLength && len(assistantMessage.ToolCalls) > 0 {
 				toolBatch = e.failTruncatedToolCalls(snapshot, assistantMessage.ToolCalls, emit)
 			} else if resolvedDefinition.SteerBeforeToolDispatch && hooks.GetSteeringMessages != nil && len(assistantMessage.ToolCalls) > 0 {
-				preSteered, err = dequeueHookMessages(ctx, hooks.GetSteeringMessages)
-				if err != nil {
-					snapshot.Error = err.Error()
-					return snapshot, newMessages, err
+				preSteered, steerErr := dequeueHookMessages(ctx, hooks.GetSteeringMessages)
+				if steerErr != nil {
+					snapshot.Error = steerErr.Error()
+					return snapshot, newMessages, steerErr
 				}
 				if len(preSteered) > 0 {
+					// Transfer ownership immediately so early returns (journal error,
+					// FinishTurn error/TurnActionEnd, etc.) preserve dequeued input via defer.
+					pendingMessages = preSteered
+					preSteeredUsed = true
 					toolBatch = e.skipToolCallsForSteering(snapshot, assistantMessage.ToolCalls, emit)
 				} else {
 					toolBatch, err = e.executeToolCalls(ctx, resolvedDefinition, snapshot, assistantMessage, tools, emit, hooks.ToolGate)
@@ -810,7 +814,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				return snapshot, newMessages, err
 			}
 			var loopGuardErr error
-			if err == nil && len(preSteered) == 0 && assistantMessage.StopReason != StopReasonLength && resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls > 0 {
+			if err == nil && !preSteeredUsed && assistantMessage.StopReason != StopReasonLength && resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls > 0 {
 				loopGuardErr = trackRepeatedFailedToolCalls(failedToolCalls, assistantMessage.ToolCalls, toolBatch.messages, resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls)
 			}
 			turnContext := AgentTurnContext{
@@ -832,10 +836,8 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 			}
 			explicitContinuation = decision.Action == TurnActionContinue
 
-			hasMoreToolCalls = len(assistantMessage.ToolCalls) > 0 && !toolBatch.terminate && len(preSteered) == 0
-			if len(preSteered) > 0 {
-				pendingMessages = preSteered
-			} else {
+			hasMoreToolCalls = len(assistantMessage.ToolCalls) > 0 && !toolBatch.terminate && !preSteeredUsed
+			if !preSteeredUsed {
 				pendingMessages, err = dequeueHookMessages(ctx, hooks.GetSteeringMessages)
 				if err != nil {
 					snapshot.Error = err.Error()
@@ -1778,6 +1780,7 @@ func (e *Engine) skipToolCallsForSteering(snapshot *AgentSnapshot, calls []ToolC
 			ToolName:           call.Name,
 			Execution:          &execInfo,
 			Failure:            failure,
+			Provenance:         ToolResultProvenanceSkippedBySteering,
 			ToolResult:         &result,
 			IsError:            true,
 		})

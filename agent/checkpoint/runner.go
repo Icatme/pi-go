@@ -279,9 +279,23 @@ func appendReceipts(existing, added []ToolReceipt) []ToolReceipt {
 	if len(added) == 0 {
 		return existing
 	}
-	out := make([]ToolReceipt, len(existing)+len(added))
+	var offset uint64
+	for _, receipt := range existing {
+		if receipt.Token > offset {
+			offset = receipt.Token
+		}
+	}
+	rebased := make([]ToolReceipt, len(added))
+	for i, receipt := range added {
+		receipt.Token += offset
+		if receipt.ParentToken > 0 {
+			receipt.ParentToken += offset
+		}
+		rebased[i] = receipt
+	}
+	out := make([]ToolReceipt, len(existing)+len(rebased))
 	copy(out, existing)
-	copy(out[len(existing):], added)
+	copy(out[len(existing):], rebased)
 	if len(out) > maxCheckpointReceipts {
 		out = out[len(out)-maxCheckpointReceipts:]
 	}
