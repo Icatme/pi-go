@@ -721,7 +721,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
 			}
-			assistantMessage, tools, err := e.generateAssistant(ctx, resolvedDefinition, snapshot, requestTools, emit)
+			assistantMessage, tools, stepUsage, err := e.generateAssistantStep(ctx, resolvedDefinition, snapshot, requestTools, turn, emit)
 			if err != nil {
 				snapshot.Error = err.Error()
 				return snapshot, newMessages, err
@@ -744,6 +744,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				_, finishErr := finishAgentTurn(ctx, resolvedDefinition, AgentTurnContext{
 					Message: cloneMessage(assistantMessage), ToolResults: cloneMessages(toolBatch.messages),
 					Context: buildAgentContext(resolvedDefinition, *snapshot, tools), NewMessages: cloneMessages(newMessages),
+					StepUsage: cloneModelStepUsage(stepUsage),
 				}, emit, runtimeState)
 				snapshot.Error = assistantMessage.ErrorMessage
 				if finishErr != nil {
@@ -782,6 +783,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 			turnContext := AgentTurnContext{
 				Message: cloneMessage(assistantMessage), ToolResults: cloneMessages(toolBatch.messages),
 				Context: buildAgentContext(resolvedDefinition, *snapshot, tools), NewMessages: cloneMessages(newMessages),
+				StepUsage: cloneModelStepUsage(stepUsage),
 			}
 			decision, finishErr := finishAgentTurn(ctx, resolvedDefinition, turnContext, emit, runtimeState)
 			if err != nil || finishErr != nil {
@@ -845,6 +847,11 @@ func nilAssistantStream(stream AssistantStream) bool {
 }
 
 func (e *Engine) generateAssistant(ctx context.Context, definition AgentDefinition, snapshot *AgentSnapshot, tools []ToolDefinition, emit EventSink) (Message, []ToolDefinition, error) {
+	msg, resolvedTools, _, err := e.generateAssistantStep(ctx, definition, snapshot, tools, 1, emit)
+	return msg, resolvedTools, err
+}
+
+func (e *Engine) generateAssistantStep(ctx context.Context, definition AgentDefinition, snapshot *AgentSnapshot, tools []ToolDefinition, step int, emit EventSink) (Message, []ToolDefinition, *ModelStepUsage, error) {
 	modelMessages := cloneMessages(snapshot.Messages)
 	hasSystemTranscript := GetCurrentSystemMessage(modelMessages) != nil
 	systemPrompt := snapshot.SystemPrompt
@@ -866,16 +873,16 @@ func (e *Engine) generateAssistant(ctx context.Context, definition AgentDefiniti
 	}
 	modelMessages, err := definition.TransformContext(ctx, modelMessages)
 	if err != nil {
-		return Message{}, nil, err
+		return Message{}, nil, nil, err
 	}
 	modelMessages, err = definition.ConvertToLLM(ctx, modelMessages)
 	if err != nil {
-		return Message{}, nil, err
+		return Message{}, nil, nil, err
 	}
 
 	model, modelRef, err := definition.ResolveModel(ctx, *snapshot)
 	if err != nil {
-		return Message{}, nil, err
+		return Message{}, nil, nil, err
 	}
 
 	if hasSystemTranscript || GetCurrentSystemMessage(modelMessages) != nil {
@@ -884,6 +891,7 @@ func (e *Engine) generateAssistant(ctx context.Context, definition AgentDefiniti
 
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
+	startedAt := time.Now()
 	stream, err := model.Stream(streamCtx, ModelRequest{
 		Model:                 modelRef,
 		SystemPrompt:          systemPrompt,
@@ -897,11 +905,11 @@ func (e *Engine) generateAssistant(ctx context.Context, definition AgentDefiniti
 		OnProviderStreamEvent: definition.OnProviderStreamEvent,
 	})
 	if err != nil {
-		return Message{}, nil, err
+		return Message{}, nil, nil, err
 	}
 
 	if nilAssistantStream(stream) {
-		return Message{}, nil, errors.New("agent: model adapter returned nil AssistantStream without error")
+		return Message{}, nil, nil, errors.New("agent: model adapter returned nil AssistantStream without error")
 	}
 
 	// On abnormal unwinding, release the request before closing its stream.
@@ -1034,13 +1042,14 @@ eventLoop:
 	if finalMessage.Timestamp.IsZero() {
 		finalMessage.Timestamp = time.Now().UTC()
 	}
+	stepUsage := buildModelStepUsage(ctx, step, modelRef, finalMessage, time.Since(startedAt))
 	snapshot.Messages = append(snapshot.Messages, finalMessage)
 
 	if !started {
 		emitEvent(emit, AgentEvent{Type: EventMessageStart, ModelResponse: true, Message: &finalMessage})
 	}
-	emitEvent(emit, AgentEvent{Type: EventMessageEnd, ModelResponse: true, Message: &finalMessage, Err: terminalErr})
-	return finalMessage, tools, nil
+	emitEvent(emit, AgentEvent{Type: EventMessageEnd, ModelResponse: true, Message: &finalMessage, StepUsage: cloneModelStepUsage(stepUsage), Err: terminalErr})
+	return finalMessage, tools, stepUsage, nil
 }
 
 func (e *Engine) executeToolCalls(ctx context.Context, definition AgentDefinition, snapshot *AgentSnapshot, assistant Message, tools []ToolDefinition, emit EventSink, gate ToolGateHook) (executedToolBatch, error) {
@@ -1451,6 +1460,7 @@ func cloneAgentEvent(event AgentEvent) AgentEvent {
 		cloned.PartialToolResult = &result
 	}
 	cloned.ToolMessages = cloneMessages(event.ToolMessages)
+	cloned.StepUsage = cloneModelStepUsage(event.StepUsage)
 	cloned.Execution = cloneToolExecutionInfo(event.Execution)
 	cloned.Failure = cloneToolFailure(event.Failure)
 	return cloned
@@ -1521,11 +1531,59 @@ func cloneMessage(message Message) Message {
 		Model:         message.Model,
 		ResponseID:    message.ResponseID,
 		ThinkingLevel: message.ThinkingLevel,
+		Usage:         cloneUsage(message.Usage),
 		Metadata:      cloneStringAnyMap(message.Metadata),
 		Payload:       cloneStringAnyMap(message.Payload),
 		StopReason:    message.StopReason,
 		ErrorMessage:  message.ErrorMessage,
 	}
+}
+
+func cloneUsage(usage *Usage) *Usage {
+	if usage == nil {
+		return nil
+	}
+	copied := *usage
+	return &copied
+}
+
+func cloneModelStepUsage(usage *ModelStepUsage) *ModelStepUsage {
+	if usage == nil {
+		return nil
+	}
+	copied := *usage
+	return &copied
+}
+
+func buildModelStepUsage(ctx context.Context, step int, requestModel ModelRef, message Message, duration time.Duration) *ModelStepUsage {
+	if duration < 0 {
+		duration = 0
+	}
+	provider := message.Provider
+	if provider == "" {
+		provider = requestModel.Provider
+	}
+	model := message.Model
+	if model == "" {
+		model = requestModel.Model
+	}
+	out := &ModelStepUsage{
+		RunID:      runnerRunIDFromContext(ctx),
+		Step:       step,
+		Provider:   provider,
+		Model:      model,
+		Duration:   duration,
+		StopReason: message.StopReason,
+	}
+	if u := message.Usage; u != nil && u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheReadTokens >= 0 && u.CacheWriteTokens >= 0 && u.TotalTokens >= 0 {
+		out.UsageKnown = true
+		out.InputTokens = u.InputTokens
+		out.OutputTokens = u.OutputTokens
+		out.CacheReadTokens = u.CacheReadTokens
+		out.CacheWriteTokens = u.CacheWriteTokens
+		out.TotalTokens = u.TotalTokens
+	}
+	return out
 }
 
 func cloneParts(parts []Part) []Part {

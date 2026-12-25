@@ -254,6 +254,33 @@ type ToolResultPayload struct {
 	ChildCalls         *ChildCallReport     `json:"-"`
 }
 
+// Usage stores provider-reported token counts for one assistant response.
+// A nil Usage on Message indicates that usage was not reported.
+type Usage struct {
+	InputTokens      int64 `json:"input_tokens,omitempty"`
+	OutputTokens     int64 `json:"output_tokens,omitempty"`
+	CacheReadTokens  int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
+	TotalTokens      int64 `json:"total_tokens,omitempty"`
+}
+
+// ModelStepUsage records standardized telemetry for one completed model call.
+// It contains no provider credentials, prompts, tool arguments, or message payloads.
+type ModelStepUsage struct {
+	RunID            string        `json:"run_id,omitempty"`
+	Step             int           `json:"step"`
+	Provider         string        `json:"provider,omitempty"`
+	Model            string        `json:"model,omitempty"`
+	UsageKnown       bool          `json:"usage_known"`
+	InputTokens      int64         `json:"input_tokens,omitempty"`
+	OutputTokens     int64         `json:"output_tokens,omitempty"`
+	CacheReadTokens  int64         `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64         `json:"cache_write_tokens,omitempty"`
+	TotalTokens      int64         `json:"total_tokens,omitempty"`
+	Duration         time.Duration `json:"duration_ns,omitempty"`
+	StopReason       StopReason    `json:"stop_reason,omitempty"`
+}
+
 // Message is the canonical runtime message envelope.
 type Message struct {
 	ID            string                `json:"id,omitempty"`
@@ -269,6 +296,7 @@ type Message struct {
 	Model         string                `json:"model,omitempty"`
 	ResponseID    string                `json:"response_id,omitempty"`
 	ThinkingLevel ThinkingLevel         `json:"thinking_level,omitempty"`
+	Usage         *Usage                `json:"usage,omitempty"`
 	Metadata      map[string]any        `json:"metadata,omitempty"`
 	Payload       map[string]any        `json:"payload,omitempty"`
 	StopReason    StopReason            `json:"stop_reason,omitempty"`
@@ -404,6 +432,7 @@ type AgentEvent struct {
 	ToolResult         *ToolResult        `json:"tool_result,omitempty"`
 	PartialToolResult  *ToolResult        `json:"partial_tool_result,omitempty"`
 	ToolMessages       []Message          `json:"tool_messages,omitempty"`
+	StepUsage          *ModelStepUsage    `json:"step_usage,omitempty"`
 	IsError            bool               `json:"is_error,omitempty"`
 	Err                error              `json:"-"`
 	// ToolErr is a per-call failure; Err remains reserved for run/stream errors.
@@ -543,10 +572,11 @@ type AfterToolCallHook func(context.Context, AfterToolCallContext) (AfterToolCal
 // AgentTurnContext describes a completed turn after its tool results
 // have been appended to the snapshot.
 type AgentTurnContext struct {
-	Message     Message      `json:"message"`
-	ToolResults []Message    `json:"tool_results,omitempty"`
-	Context     AgentContext `json:"context"`
-	NewMessages []Message    `json:"new_messages,omitempty"`
+	Message     Message         `json:"message"`
+	ToolResults []Message       `json:"tool_results,omitempty"`
+	Context     AgentContext    `json:"context"`
+	NewMessages []Message       `json:"new_messages,omitempty"`
+	StepUsage   *ModelStepUsage `json:"step_usage,omitempty"`
 }
 
 // PrepareNextTurnContext describes the state available before another model

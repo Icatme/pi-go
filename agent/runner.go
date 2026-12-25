@@ -232,6 +232,9 @@ func (p *runnerEventPublisher) publishLocked(event AgentEvent) {
 		event.Timestamp = time.Now().UTC()
 	}
 	event.RunID = p.runID
+	if event.StepUsage != nil && event.StepUsage.RunID == "" {
+		event.StepUsage.RunID = p.runID
+	}
 	event.ParentRunID = p.parentRunID
 	event.Sequence = p.sequence
 	event.AgentName = p.agentName

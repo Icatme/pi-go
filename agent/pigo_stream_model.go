@@ -442,6 +442,11 @@ func convertPigoAssistantSnapshot(message pigo.AssistantMessage) Message {
 		}
 	}
 
+	var usage *Usage
+	if message.UsageReported {
+		usage = convertPigoUsage(message.Usage)
+	}
+
 	return Message{
 		Role:          RoleAssistant,
 		Parts:         parts,
@@ -452,8 +457,22 @@ func convertPigoAssistantSnapshot(message pigo.AssistantMessage) Message {
 		Model:         message.Model,
 		ResponseID:    message.ResponseID,
 		ThinkingLevel: ThinkingLevel(message.ThinkingLevel),
+		Usage:         usage,
 		StopReason:    fromPigoStopReason(message.StopReason),
 		ErrorMessage:  message.ErrorMessage,
+	}
+}
+
+func convertPigoUsage(usage pigo.Usage) *Usage {
+	if usage.Input < 0 || usage.Output < 0 || usage.CacheRead < 0 || usage.CacheWrite < 0 || usage.TotalTokens < 0 {
+		return nil
+	}
+	return &Usage{
+		InputTokens:      int64(usage.Input),
+		OutputTokens:     int64(usage.Output),
+		CacheReadTokens:  int64(usage.CacheRead),
+		CacheWriteTokens: int64(usage.CacheWrite),
+		TotalTokens:      int64(usage.TotalTokens),
 	}
 }
 
