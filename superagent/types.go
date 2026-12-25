@@ -59,6 +59,9 @@ type Job struct {
 	TakeSteering func(context.Context, agent.QueueMode) ([]agent.Message, error) `json:"-"`
 	// NotifyProgress accepts turn_start, turn_end, tool_start and tool_end.
 	NotifyProgress func(kind string) `json:"-"`
+	// ObserveExecution optionally receives structured, payload-free step and
+	// tool correlation events for trusted host observability.
+	ObserveExecution func(ExecutionEvent) `json:"-"`
 	// SetThreadSubscription changes only this task/current Thread while this
 	// invocation is active. Present only with OpenMain. A host must explicitly
 	// expose it if a model is allowed to request subscription changes.
@@ -77,6 +80,23 @@ type Outcome struct {
 	Status      string
 	Receipts    []ToolReceipt
 	NeedsReview bool
+}
+
+// ExecutionEvent carries structured, payload-free correlation telemetry for
+// trusted host observers during one Worker run. Raw prompts, tool arguments,
+// tool outputs, and credentials are never included.
+type ExecutionEvent struct {
+	Kind        string                `json:"kind"` // turn_start, model_step, tool_start, tool_end, turn_end
+	TaskID      string                `json:"task_id,omitempty"`
+	DeliveryID  string                `json:"delivery_id,omitempty"`
+	RunID       string                `json:"run_id,omitempty"`
+	ParentRunID string                `json:"parent_run_id,omitempty"`
+	Step        int                   `json:"step,omitempty"`
+	StepUsage   *agent.ModelStepUsage `json:"step_usage,omitempty"`
+	ToolCallID  string                `json:"tool_call_id,omitempty"`
+	ToolName    string                `json:"tool_name,omitempty"`
+	IsChildTool bool                  `json:"is_child_tool,omitempty"`
+	IsError     bool                  `json:"is_error,omitempty"`
 }
 
 // ToolReceipt describes a single executor body within one trigger. A commit

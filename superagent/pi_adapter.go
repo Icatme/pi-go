@@ -138,7 +138,7 @@ func PiWorker(def agent.AgentDefinition) (Worker, error) {
 		if err != nil {
 			return Outcome{}, err
 		}
-		run, runErr := collectPiRun(ctx, stream, job.NotifyProgress, stop)
+		run, runErr := collectPiRunObserved(ctx, stream, job.NotifyProgress, job.ObserveExecution, job.TaskID, job.DeliveryID, stop)
 		// The engine may finish before a canceled executor returns. Keep this
 		// task's worker slot until even late local commits can be observed.
 		waitErr := handle.Wait(context.WithoutCancel(ctx))
@@ -214,9 +214,40 @@ func notifyPiProgress(notify func(string), event agent.EventType) (err error) {
 	return nil
 }
 
+func observePiExecution(observe func(ExecutionEvent), ev ExecutionEvent) (err error) {
+	defer catchControlPanic("execution observer", &err)
+	observe(ev)
+	return nil
+}
+
+func cloneStepUsagePtr(u *agent.ModelStepUsage) *agent.ModelStepUsage {
+	if u == nil {
+		return nil
+	}
+	copied := *u
+	return &copied
+}
+
 func collectPiRun(ctx context.Context, stream *agent.RunStream, notify func(string), stop context.CancelFunc) (piRun, error) {
+	return collectPiRunObserved(ctx, stream, notify, nil, "", "", stop)
+}
+
+func collectPiRunObserved(ctx context.Context, stream *agent.RunStream, notify func(string), observe func(ExecutionEvent), taskID, deliveryID string, stop context.CancelFunc) (piRun, error) {
 	var run piRun
 	var observerErr error
+	step := 0
+	emitObserved := func(ev ExecutionEvent) {
+		if observe == nil {
+			return
+		}
+		ev.TaskID = taskID
+		ev.DeliveryID = deliveryID
+		if err := observePiExecution(observe, ev); err != nil {
+			observerErr = errors.Join(observerErr, err)
+			observe = nil
+			stop()
+		}
+	}
 	for event := range stream.Events() {
 		if notify != nil {
 			if err := notifyPiProgress(notify, event.Type); err != nil {
@@ -229,7 +260,22 @@ func collectPiRun(ctx context.Context, stream *agent.RunStream, notify func(stri
 		}
 		switch event.Type {
 		case agent.EventTurnStart:
+			step++
 			run.finishedTopLevelCalls = 0
+			emitObserved(ExecutionEvent{
+				Kind:        "turn_start",
+				RunID:       event.RunID,
+				ParentRunID: event.ParentRunID,
+				Step:        step,
+			})
+		case agent.EventTurnEnd:
+			emitObserved(ExecutionEvent{
+				Kind:        "turn_end",
+				RunID:       event.RunID,
+				ParentRunID: event.ParentRunID,
+				Step:        step,
+				StepUsage:   cloneStepUsagePtr(event.StepUsage),
+			})
 		case agent.EventMessageEnd:
 			if event.Message != nil && event.Message.Role == agent.RoleUser {
 				run.acceptedInput = true
@@ -237,18 +283,37 @@ func collectPiRun(ctx context.Context, stream *agent.RunStream, notify func(stri
 			if event.ModelResponse {
 				run.assistant = event.Message
 				run.modelErr = event.Err
+				emitObserved(ExecutionEvent{
+					Kind:        "model_step",
+					RunID:       event.RunID,
+					ParentRunID: event.ParentRunID,
+					Step:        step,
+					StepUsage:   cloneStepUsagePtr(event.StepUsage),
+				})
 			}
+		case agent.EventToolExecutionStart:
+			emitObserved(ExecutionEvent{
+				Kind:        "tool_start",
+				RunID:       event.RunID,
+				ParentRunID: event.ParentRunID,
+				Step:        step,
+				ToolCallID:  event.ToolCallID,
+				ToolName:    event.ToolName,
+				IsChildTool: event.ParentToolCallID != "",
+			})
 		case agent.EventToolExecutionEnd:
 			// Top-level end events carry the model's ToolCall. Child events
 			// omit it even when the parent model call has an empty ID.
 			if event.ToolCall != nil {
 				run.finishedTopLevelCalls++
 			}
-			if event.IsError || event.ToolErr != nil || event.Failure != nil {
+			isErr := event.IsError || event.ToolErr != nil || event.Failure != nil
+			if isErr {
 				run.toolErrors = true
 			}
 			if r := event.ToolResult; r != nil {
 				if r.IsError {
+					isErr = true
 					run.toolErrors = true
 				}
 				if r.ChildCalls != nil {
@@ -259,6 +324,16 @@ func collectPiRun(ctx context.Context, stream *agent.RunStream, notify func(stri
 					}
 				}
 			}
+			emitObserved(ExecutionEvent{
+				Kind:        "tool_end",
+				RunID:       event.RunID,
+				ParentRunID: event.ParentRunID,
+				Step:        step,
+				ToolCallID:  event.ToolCallID,
+				ToolName:    event.ToolName,
+				IsChildTool: event.ParentToolCallID != "",
+				IsError:     isErr,
+			})
 		}
 	}
 	var err error
