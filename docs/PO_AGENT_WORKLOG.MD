@@ -4768,3 +4768,11 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added unit tests in `agent/usage_test.go` covering reported/unreported/negative usage, multi-step telemetry, clone isolation, and credential exclusion.
 - Verified with `go test -race ./agent/... ./superagent/...` and `go vet ./agent/... ./superagent/...`.
 - Prepared minor release `v0.28.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.28.0.md).
+
+## 2026-12-25 Dynamic top-level checkpoint tools, receipts, waiting_approval, and release v0.29.0
+
+- Added `agent.Runner.ResumePendingToolCallsWithReceipts` (`agent/receipts.go`, `agent/runner.go`, `agent/engine.go`).
+- Added opt-in `checkpoint.RunnerConfig.AllowDynamicTools` and `MaxReceipts` (`agent/checkpoint/types.go`, `codec.go`, `runner.go`), rejecting dynamically resolved container/child tools, pinning each suspended tool's canonical `ToolDeclaration` SHA-256 digest across restarts, persisting `ToolReceipt` records, and guarding resume failures after tool entry into `StatusIndeterminate`.
+- Added `"waiting_approval"` as a first-class worker outcome/report/task status in `superagent` (`types.go`, `superagent.go`, `progress.go`, `watchdog.go`, `execution_metrics.go`).
+- Added regressions in `agent/checkpoint/dynamic_tools_test.go` and `superagent/approval_status_test.go`; verified with `go test -race ./agent ./agent/checkpoint ./superagent` and `go vet ./agent/... ./superagent/...`.
+- Prepared minor release `v0.29.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.29.0.md).
