@@ -215,7 +215,10 @@ func (e *Engine) ContinueWithHooks(ctx context.Context, definition AgentDefiniti
 // snapshot without appending a duplicate assistant message. The batch is
 // resolved and preflighted again against the current definition and hooks.
 func (e *Engine) ResumePendingToolCallsWithHooks(ctx context.Context, definition AgentDefinition, snapshot *AgentSnapshot, emit EventSink, hooks LoopHooks) (out *AgentSnapshot, err error) {
-	ctx = receiptcapture.Block(ctx)
+	return e.resumePendingToolCallsWithHooks(receiptcapture.Block(ctx), definition, snapshot, emit, hooks, false)
+}
+
+func (e *Engine) resumePendingToolCallsWithHooks(ctx context.Context, definition AgentDefinition, snapshot *AgentSnapshot, emit EventSink, hooks LoopHooks, receipts bool) (out *AgentSnapshot, err error) {
 	if hooks.Journal != nil {
 		return snapshot, errors.New("run journal: pending calls require host reconciliation; automatic resume is unsupported")
 	}
@@ -336,6 +339,7 @@ func (e *Engine) ResumePendingToolCallsWithHooks(ctx context.Context, definition
 	}
 	runtimeState.turnEnded = true
 	next, newMessages, batchErr = e.runLoop(ctx, definition, next, emit, hooks, pendingMessages, newMessages, runtimeState, loopExecutionState{
+		receipts:        receipts,
 		firstTurn:       false,
 		turn:            pendingTurn + 1,
 		completedTurn:   &turnContext,

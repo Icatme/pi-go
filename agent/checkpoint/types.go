@@ -83,6 +83,19 @@ const (
 	StatusIndeterminate Status = "indeterminate"
 )
 
+// ToolReceipt records an observed executor entry during a durable run or resume.
+// Committed is host-reported via executionreceipt.ReportLocalCommit; its absence
+// does not prove that no external side effect occurred.
+type ToolReceipt struct {
+	Token       uint64 `json:"token"`
+	ParentToken uint64 `json:"parent_token,omitempty"`
+	Domain      string `json:"domain"`
+	CallID      string `json:"call_id"`
+	ToolName    string `json:"tool_name"`
+	Committed   bool   `json:"committed"`
+	Completed   bool   `json:"completed"`
+}
+
 // Outcome is an isolated view of a checkpoint operation. Persisted is false
 // when execution finished but its terminal compare-and-swap did not commit.
 type Outcome struct {
@@ -92,6 +105,7 @@ type Outcome struct {
 	Persisted    bool                `json:"persisted"`
 	Snapshot     agent.AgentSnapshot `json:"snapshot"`
 	Interrupts   []Interrupt         `json:"interrupts,omitempty"`
+	Receipts     []ToolReceipt       `json:"receipts,omitempty"`
 }
 
 // StoredCheckpoint is the opaque record exchanged with a Store.
@@ -112,15 +126,22 @@ type Store interface {
 	CompareAndSwap(context.Context, CheckpointID, Revision, []byte) (StoredCheckpoint, error)
 }
 
-// RunnerConfig configures a durable approval runner. ToolResolver is rejected:
-// the resumable tool set must be stable. Custom argument parsers and
-// BeforeToolCall hooks must be pure and deterministic; changed final arguments
-// deliberately invalidate old approvals and interrupt the whole batch again.
+// RunnerConfig configures a durable approval runner. By default ToolResolver is
+// rejected so the resumable tool set stays static; set AllowDynamicTools to opt
+// in to top-level dynamic tool resolution (container/child tools remain rejected,
+// and suspended approvals additionally pin each tool's canonical declaration
+// digest). Custom argument parsers and BeforeToolCall hooks must be pure and
+// deterministic; changed final arguments deliberately invalidate old approvals
+// and interrupt the whole batch again.
 type RunnerConfig struct {
 	Definition        agent.AgentDefinition
 	DefinitionVersion string
 	Store             Store
 	ApprovalPolicy    ApprovalPolicy
+	AllowDynamicTools bool
+	// MaxReceipts enables bounded in-process execution receipt capture (1..4096)
+	// across Run and Resume. Zero preserves the legacy blocked-capture boundary.
+	MaxReceipts int
 }
 
 var (

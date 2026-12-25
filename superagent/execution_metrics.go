@@ -218,7 +218,7 @@ func (o *WorkerObserver) NotifyProgress(kind string) {
 func (o *WorkerObserver) Summary(outcome Outcome) WorkerMetrics {
 	w := o.progress
 	switch outcome.Status {
-	case "completed", "completed_with_tool_errors", "truncated":
+	case "completed", "completed_with_tool_errors", "truncated", "waiting_approval":
 		w.Status = outcome.Status
 	default:
 		w.Status = "unknown"

@@ -428,7 +428,7 @@ func (a *SuperAgent) apply(tr transition, replay bool) error {
 		t.pending--
 		t.running = true
 		a.running++
-	case "ignored", "failed", "interrupted", "completed", "completed_with_tool_errors", "truncated", "blocked":
+	case "ignored", "failed", "interrupted", "completed", "completed_with_tool_errors", "truncated", "waiting_approval", "blocked":
 		switch e.state {
 		case "received":
 			if tr.State != "ignored" || e.trigger.Kind != "noise" {
@@ -448,7 +448,7 @@ func (a *SuperAgent) apply(tr transition, replay bool) error {
 			if t == nil || !t.running || tr.State == "ignored" || tr.State == "blocked" {
 				return errors.New("invalid worker outcome")
 			}
-			finished := tr.State == "completed" || tr.State == "truncated" || tr.State == "completed_with_tool_errors"
+			finished := tr.State == "completed" || tr.State == "truncated" || tr.State == "completed_with_tool_errors" || tr.State == "waiting_approval"
 			var snap agent.AgentSnapshot
 			if finished || len(tr.Snapshot) > 0 {
 				var err error
@@ -675,7 +675,7 @@ func (a *SuperAgent) runJob(i int, job Job, active *activeRun) {
 	if tr.State == "" {
 		tr.State = "completed"
 	}
-	if tr.State != "completed" && tr.State != "completed_with_tool_errors" && tr.State != "truncated" {
+	if tr.State != "completed" && tr.State != "completed_with_tool_errors" && tr.State != "truncated" && tr.State != "waiting_approval" {
 		err = errors.Join(err, errors.New("invalid worker outcome status"))
 		tr.NeedsReview = true
 	}
@@ -702,7 +702,11 @@ func (a *SuperAgent) runJob(i int, job Job, active *activeRun) {
 			tr.NeedsReview = true
 		}
 	} else if strings.TrimSpace(tr.Text) == "" {
-		tr.Text = "Task completed."
+		if tr.State == "waiting_approval" {
+			tr.Text = "Task waiting for approval."
+		} else {
+			tr.Text = "Task completed."
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()

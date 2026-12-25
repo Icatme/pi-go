@@ -580,7 +580,7 @@ func validWatchdogTask(t WatchdogTask) bool {
 		return false
 	}
 	switch t.Status {
-	case "ready", "queued", "running", "finalizing", "abort_requested", "needs_review", "completed", "failed", "completed_with_tool_errors", "truncated", "blocked", "interrupted", "reconciled":
+	case "ready", "queued", "running", "finalizing", "abort_requested", "needs_review", "completed", "failed", "completed_with_tool_errors", "truncated", "waiting_approval", "blocked", "interrupted", "reconciled":
 	default:
 		return false
 	}

@@ -146,7 +146,7 @@ func (a *SuperAgent) publishLocked(target RunTarget, kind string) {
 	switch kind {
 	case "queued", "running", "turn_start", "turn_end", "tool_start", "tool_end",
 		"steer_queued", "steer_delivered", "abort_requested", "finalizing", "completed", "failed",
-		"completed_with_tool_errors", "truncated", "blocked", "interrupted", "reconciled":
+		"completed_with_tool_errors", "truncated", "waiting_approval", "blocked", "interrupted", "reconciled":
 	default:
 		return
 	}

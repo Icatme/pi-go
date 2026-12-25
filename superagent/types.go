@@ -71,8 +71,9 @@ type Job struct {
 type Outcome struct {
 	Summary  string
 	Snapshot agent.AgentSnapshot
-	// Status describes the model run: completed (the default), truncated, or
-	// completed_with_tool_errors. Receipts describe the tool bodies separately.
+	// Status describes the model run: completed (the default), truncated,
+	// completed_with_tool_errors, or waiting_approval. Receipts describe the
+	// tool bodies separately.
 	Status      string
 	Receipts    []ToolReceipt
 	NeedsReview bool

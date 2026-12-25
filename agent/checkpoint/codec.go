@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Icatme/pi-go/agent"
 )
@@ -31,13 +33,15 @@ type checkpointEnvelope struct {
 	Snapshot          agent.AgentSnapshot `json:"snapshot"`
 	Interrupts        []storedInterrupt   `json:"interrupts,omitempty"`
 	Decisions         []storedDecision    `json:"decisions,omitempty"`
+	Receipts          []ToolReceipt       `json:"receipts,omitempty"`
 	Error             string              `json:"error,omitempty"`
 }
 
 type storedInterrupt struct {
-	Interrupt Interrupt `json:"interrupt"`
-	Digest    string    `json:"digest"`
-	bound     boundApproval
+	Interrupt             Interrupt `json:"interrupt"`
+	Digest                string    `json:"digest"`
+	ToolDeclarationDigest string    `json:"tool_declaration_digest,omitempty"`
+	bound                 boundApproval
 }
 
 type storedDecision struct {
@@ -388,6 +392,16 @@ func validateEnvelope(envelope checkpointEnvelope) error {
 			return fmt.Errorf("%w: active interrupt already has a decision", ErrInvalidCheckpoint)
 		}
 	}
+	if len(envelope.Receipts) > 4096 {
+		return fmt.Errorf("%w: too many stored receipts", ErrInvalidCheckpoint)
+	}
+	for _, receipt := range envelope.Receipts {
+		if receipt.Token == 0 || strings.TrimSpace(receipt.Domain) == "" || len(receipt.Domain) > 128 || !utf8.ValidString(receipt.Domain) ||
+			len(receipt.CallID) > 4096 || !utf8.ValidString(receipt.CallID) ||
+			strings.TrimSpace(receipt.ToolName) == "" || len(receipt.ToolName) > 4096 || !utf8.ValidString(receipt.ToolName) {
+			return fmt.Errorf("%w: invalid stored tool receipt", ErrInvalidCheckpoint)
+		}
+	}
 	return nil
 }
 
@@ -449,6 +463,7 @@ func cloneOutcome(outcome Outcome) Outcome {
 		cloned.Snapshot = agent.AgentSnapshot{}
 	}
 	cloned.Interrupts = cloneInterrupts(outcome.Interrupts)
+	cloned.Receipts = slices.Clone(outcome.Receipts)
 	return cloned
 }
 
@@ -493,7 +508,10 @@ func validateApprovalBinding(definitionVersion string, stored storedInterrupt, s
 		}
 		return approvalBinding{}, fmt.Errorf("decode displayed arguments: %w", err)
 	}
-	recomputed, err := makePendingApproval(definitionVersion, *call, args)
+	if stored.ToolDeclarationDigest != "" && !validApprovalDigest(stored.ToolDeclarationDigest) {
+		return approvalBinding{}, errors.New("invalid tool declaration digest")
+	}
+	recomputed, err := makePendingApprovalWithDeclaration(definitionVersion, *call, args, stored.ToolDeclarationDigest)
 	if err != nil {
 		return approvalBinding{}, err
 	}
@@ -542,6 +560,7 @@ func outcomeFromEnvelopeWithPersistence(id CheckpointID, envelope checkpointEnve
 		Persisted:    persisted,
 		Snapshot:     envelope.Snapshot,
 		Interrupts:   interrupts,
+		Receipts:     slices.Clone(envelope.Receipts),
 	})
 }
 

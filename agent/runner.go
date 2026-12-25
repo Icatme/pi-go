@@ -145,7 +145,7 @@ func (r *Runner) start(ctx context.Context, snapshot AgentSnapshot, prompts []Me
 		case runnerStartContinue:
 			next, err = NewEngine().Continue(runCtx, definition, &initial, publisher.emit)
 		case runnerStartPendingTools:
-			next, err = NewEngine().ResumePendingToolCallsWithHooks(runCtx, definition, &initial, publisher.emit, hooks)
+			next, err = NewEngine().resumePendingToolCallsWithHooks(runCtx, definition, &initial, publisher.emit, hooks, capture != nil)
 		default:
 			next, err = NewEngine().runWithHooks(runCtx, definition, &initial, normalizedPrompts, publisher.emit, hooks, capture != nil)
 		}

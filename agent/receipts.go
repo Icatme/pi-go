@@ -42,3 +42,17 @@ func (r *Runner) RunWithReceipts(ctx context.Context, snapshot AgentSnapshot, pr
 	}
 	return r.start(ctx, snapshot, prompts, runnerStartRun, hooks, h), h, nil
 }
+
+// ResumePendingToolCallsWithReceipts resumes a suspended tool-call batch with
+// bounded local effect capture. Hooks.Journal must be nil. Retain the handle
+// until all admitted tool bodies exit and have been reconciled by the host.
+func (r *Runner) ResumePendingToolCallsWithReceipts(ctx context.Context, snapshot AgentSnapshot, hooks LoopHooks, maxCalls int) (*RunStream, *executionreceipt.Handle, error) {
+	if hooks.Journal != nil {
+		return nil, nil, errors.New("agent: model receipt runs do not support journals")
+	}
+	ctx, h, err := receiptcapture.Begin(ctx, maxCalls)
+	if err != nil {
+		return nil, nil, err
+	}
+	return r.start(ctx, snapshot, nil, runnerStartPendingTools, hooks, h), h, nil
+}

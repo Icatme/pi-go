@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/Icatme/pi-go/agent"
+	"github.com/Icatme/pi-go/executionreceipt"
 	"github.com/Icatme/pi-go/internal/receiptcapture"
 )
 
 const (
 	sha256DigestHexLength = sha256.Size * 2
 	finalizationTimeout   = 5 * time.Second
+	maxCheckpointReceipts = 4096
 )
 
 // Runner adds durable, targeted approval state around an agent.Runner.
@@ -31,6 +33,8 @@ type Runner struct {
 	definitionVersion string
 	approvalPolicy    ApprovalPolicy
 	agentName         string
+	allowDynamicTools bool
+	maxReceipts       int
 }
 
 // NewRunner validates config and snapshots the agent definition.
@@ -41,7 +45,10 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	if isNilStore(config.Store) {
 		return nil, fmt.Errorf("checkpoint store is required")
 	}
-	if config.Definition.ToolResolver != nil {
+	if config.MaxReceipts < 0 || config.MaxReceipts > maxCheckpointReceipts {
+		return nil, fmt.Errorf("checkpoint max receipts must be between 0 and %d", maxCheckpointReceipts)
+	}
+	if config.Definition.ToolResolver != nil && !config.AllowDynamicTools {
 		return nil, fmt.Errorf("checkpoint runner requires a static tool set; ToolResolver is not supported")
 	}
 	for _, tool := range config.Definition.Tools {
@@ -55,7 +62,23 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	if config.Definition.PrepareRequest != nil {
 		return nil, fmt.Errorf("checkpoint runner does not support PrepareRequest because runtime overrides are not durable")
 	}
-	runner, err := agent.NewRunner(config.Definition)
+	definition := config.Definition
+	if definition.ToolResolver != nil {
+		origResolver := definition.ToolResolver
+		definition.ToolResolver = func(ctx context.Context, snapshot agent.AgentSnapshot) ([]agent.ToolDefinition, error) {
+			resolved, err := origResolver(ctx, snapshot)
+			if err != nil {
+				return nil, err
+			}
+			for _, tool := range resolved {
+				if tool.ChildTools != nil || tool.ResolveChildTools != nil {
+					return nil, fmt.Errorf("checkpoint runner does not support container tools or child caller closures: %q", tool.Name)
+				}
+			}
+			return resolved, nil
+		}
+	}
+	runner, err := agent.NewRunner(definition)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +88,8 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 		definitionVersion: config.DefinitionVersion,
 		approvalPolicy:    config.ApprovalPolicy,
 		agentName:         config.Definition.Name,
+		allowDynamicTools: config.AllowDynamicTools && config.Definition.ToolResolver != nil,
+		maxReceipts:       config.MaxReceipts,
 	}, nil
 }
 
@@ -92,7 +117,11 @@ func (r *Runner) start(ctx context.Context, operation func(context.Context, chan
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	runCtx, cancel := context.WithCancel(receiptcapture.Block(ctx))
+	baseCtx := ctx
+	if r.maxReceipts == 0 {
+		baseCtx = receiptcapture.Block(baseCtx)
+	}
+	runCtx, cancel := context.WithCancel(baseCtx)
 	stream := &RunStream{
 		events: make(chan agent.AgentEvent, checkpointEventBufferSize),
 		done:   make(chan struct{}),
@@ -136,10 +165,9 @@ func (r *Runner) run(ctx context.Context, id CheckpointID, snapshot agent.AgentS
 		return Outcome{CheckpointID: id}, err
 	}
 
-	gate := newApprovalGate(r.approvalPolicy, nil, r.definitionVersion)
-	coreStream := r.runner.RunWithHooks(ctx, envelope.Snapshot, normalizedPrompts, agent.LoopHooks{ToolGate: gate.evaluate})
-	next, runErr, end, toolActivity := consumeCoreStream(coreStream, emit)
-	return r.finishExecution(ctx, id, envelope, nil, next, gate, runErr, end, toolActivity, emit)
+	gate := newApprovalGateWithMode(r.approvalPolicy, nil, r.definitionVersion, r.allowDynamicTools)
+	next, runErr, end, toolActivity, newReceipts := r.executeCore(ctx, false, envelope.Snapshot, normalizedPrompts, agent.LoopHooks{ToolGate: gate.evaluate}, emit)
+	return r.finishExecution(ctx, id, envelope, nil, next, gate, runErr, end, toolActivity, newReceipts, emit)
 }
 
 func (r *Runner) resume(ctx context.Context, id CheckpointID, params ResumeParams, emit chan<- agent.AgentEvent) (Outcome, error) {
@@ -193,13 +221,75 @@ func (r *Runner) resume(ctx context.Context, id CheckpointID, params ResumeParam
 		return transientOutcomeFromEnvelope(id, envelope), err
 	}
 
-	gate := newApprovalGate(r.approvalPolicy, running.Decisions, r.definitionVersion)
-	coreStream := r.runner.ResumePendingToolCallsWithHooks(ctx, running.Snapshot, agent.LoopHooks{ToolGate: gate.evaluate})
-	next, runErr, end, toolActivity := consumeCoreStream(coreStream, emit)
-	return r.finishExecution(ctx, id, running, activeInterrupts, next, gate, runErr, end, toolActivity, emit)
+	gate := newApprovalGateWithMode(r.approvalPolicy, running.Decisions, r.definitionVersion, r.allowDynamicTools)
+	next, runErr, end, toolActivity, newReceipts := r.executeCore(ctx, true, running.Snapshot, nil, agent.LoopHooks{ToolGate: gate.evaluate}, emit)
+	return r.finishExecution(ctx, id, running, activeInterrupts, next, gate, runErr, end, toolActivity, newReceipts, emit)
 }
 
-func (r *Runner) finishExecution(ctx context.Context, id CheckpointID, running checkpointEnvelope, previousInterrupts []storedInterrupt, snapshot agent.AgentSnapshot, gate *approvalGate, runErr error, end *agent.AgentEvent, toolActivity bool, emit chan<- agent.AgentEvent) (Outcome, error) {
+func (r *Runner) executeCore(ctx context.Context, resume bool, snapshot agent.AgentSnapshot, prompts []agent.Message, hooks agent.LoopHooks, emit chan<- agent.AgentEvent) (agent.AgentSnapshot, error, *agent.AgentEvent, bool, []ToolReceipt) {
+	if r.maxReceipts == 0 {
+		var coreStream *agent.RunStream
+		if resume {
+			coreStream = r.runner.ResumePendingToolCallsWithHooks(ctx, snapshot, hooks)
+		} else {
+			coreStream = r.runner.RunWithHooks(ctx, snapshot, prompts, hooks)
+		}
+		next, runErr, end, toolActivity := consumeCoreStream(coreStream, emit)
+		return next, runErr, end, toolActivity, nil
+	}
+	var (
+		coreStream *agent.RunStream
+		handle     *executionreceipt.Handle
+		err        error
+	)
+	if resume {
+		coreStream, handle, err = r.runner.ResumePendingToolCallsWithReceipts(ctx, snapshot, hooks, r.maxReceipts)
+	} else {
+		coreStream, handle, err = r.runner.RunWithReceipts(ctx, snapshot, prompts, hooks, r.maxReceipts)
+	}
+	if err != nil {
+		return snapshot, err, nil, false, nil
+	}
+	next, runErr, end, toolActivity := consumeCoreStream(coreStream, emit)
+	waitErr := handle.Wait(context.WithoutCancel(ctx))
+	receipts := convertReceipts(handle.Snapshot())
+	return next, errors.Join(runErr, waitErr), end, toolActivity, receipts
+}
+
+func convertReceipts(raw []executionreceipt.Receipt) []ToolReceipt {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]ToolReceipt, len(raw))
+	for i, r := range raw {
+		out[i] = ToolReceipt{
+			Token:       r.Token(),
+			ParentToken: r.ParentToken(),
+			Domain:      r.Domain(),
+			CallID:      r.CallID(),
+			ToolName:    r.ToolName(),
+			Committed:   r.Committed(),
+			Completed:   r.Completed(),
+		}
+	}
+	return out
+}
+
+func appendReceipts(existing, added []ToolReceipt) []ToolReceipt {
+	if len(added) == 0 {
+		return existing
+	}
+	out := make([]ToolReceipt, len(existing)+len(added))
+	copy(out, existing)
+	copy(out[len(existing):], added)
+	if len(out) > maxCheckpointReceipts {
+		out = out[len(out)-maxCheckpointReceipts:]
+	}
+	return out
+}
+
+func (r *Runner) finishExecution(ctx context.Context, id CheckpointID, running checkpointEnvelope, previousInterrupts []storedInterrupt, snapshot agent.AgentSnapshot, gate *approvalGate, runErr error, end *agent.AgentEvent, toolActivity bool, newReceipts []ToolReceipt, emit chan<- agent.AgentEvent) (Outcome, error) {
+	running.Receipts = appendReceipts(running.Receipts, newReceipts)
 	var suspended *agent.ToolCallsSuspendedError
 	if errors.As(runErr, &suspended) {
 		approvals := gate.suspendedApprovals()
@@ -213,7 +303,7 @@ func (r *Runner) finishExecution(ctx context.Context, id CheckpointID, running c
 		running.Status = StatusInterrupted
 		running.Snapshot = snapshot
 		running.Interrupts = interrupts
-		if toolActivity {
+		if toolActivity || len(newReceipts) > 0 {
 			running.Decisions = nil
 		}
 		running.Error = ""
@@ -225,7 +315,7 @@ func (r *Runner) finishExecution(ctx context.Context, id CheckpointID, running c
 		return outcomeFromEnvelope(id, saved), nil
 	}
 	if runErr != nil && len(previousInterrupts) > 0 {
-		if toolActivity || agent.ValidatePendingToolState(snapshot) != nil || !samePendingBatch(running.Snapshot, snapshot) {
+		if toolActivity || len(newReceipts) > 0 || agent.ValidatePendingToolState(snapshot) != nil || !samePendingBatch(running.Snapshot, snapshot) {
 			return r.indeterminateAfterExecution(id, running, snapshot, runErr, end, emit)
 		}
 		interrupts, err := rotateStoredInterrupts(previousInterrupts)
@@ -436,6 +526,7 @@ type approvalBinding struct {
 	toolName           string
 	rawArguments       string
 	arguments          string
+	declarationDigest  string
 }
 
 // The digest remains a v1 persistence identifier. This unexported cache is
@@ -450,6 +541,7 @@ type approvalGate struct {
 	decisions         map[approvalBinding]ResumeDecision
 	legacyDecisions   map[string]ResumeDecision
 	definitionVersion string
+	dynamicTools      bool
 
 	mu        sync.Mutex
 	order     []approvalBinding
@@ -457,9 +549,14 @@ type approvalGate struct {
 }
 
 func newApprovalGate(policy ApprovalPolicy, decisions []storedDecision, definitionVersion string) *approvalGate {
+	return newApprovalGateWithMode(policy, decisions, definitionVersion, false)
+}
+
+func newApprovalGateWithMode(policy ApprovalPolicy, decisions []storedDecision, definitionVersion string, dynamicTools bool) *approvalGate {
 	gate := &approvalGate{
 		policy:            policy,
 		definitionVersion: definitionVersion,
+		dynamicTools:      dynamicTools,
 		suspended:         make(map[approvalBinding]pendingApproval),
 	}
 	for _, stored := range decisions {
@@ -481,7 +578,15 @@ func newApprovalGate(policy ApprovalPolicy, decisions []storedDecision, definiti
 }
 
 func (g *approvalGate) evaluate(ctx context.Context, input agent.BeforeToolCallContext) (agent.ToolGateResult, error) {
-	approval, err := makePendingApproval(g.definitionVersion, input.ToolCall, input.Args)
+	declarationDigest := ""
+	if g.dynamicTools {
+		var err error
+		declarationDigest, err = resolvedToolDeclarationDigest(input.Context.Tools, input.ToolCall.Name)
+		if err != nil {
+			return agent.ToolGateResult{}, err
+		}
+	}
+	approval, err := makePendingApprovalWithDeclaration(g.definitionVersion, input.ToolCall, input.Args, declarationDigest)
 	if err != nil {
 		return agent.ToolGateResult{}, err
 	}
@@ -551,6 +656,10 @@ func (g *approvalGate) suspendedApprovals() []pendingApproval {
 }
 
 func makePendingApproval(definitionVersion string, call agent.ToolCall, args any) (pendingApproval, error) {
+	return makePendingApprovalWithDeclaration(definitionVersion, call, args, "")
+}
+
+func makePendingApprovalWithDeclaration(definitionVersion string, call agent.ToolCall, args any, declarationDigest string) (pendingApproval, error) {
 	arguments, err := canonicalJSON(args)
 	if err != nil {
 		return pendingApproval{}, fmt.Errorf("%w: approval arguments are not durable: %v", ErrInvalidCheckpoint, err)
@@ -571,6 +680,7 @@ func makePendingApproval(definitionVersion string, call agent.ToolCall, args any
 			toolName:           call.Name,
 			rawArguments:       string(rawArguments),
 			arguments:          string(arguments),
+			declarationDigest:  declarationDigest,
 		},
 		request: ToolApprovalRequest{
 			ToolCallID:         call.ID,
@@ -581,10 +691,56 @@ func makePendingApproval(definitionVersion string, call agent.ToolCall, args any
 	}, nil
 }
 
+func resolvedToolDeclarationDigest(tools []agent.ToolDefinition, name string) (string, error) {
+	for _, tool := range tools {
+		if tool.Name != name {
+			continue
+		}
+		declaration := agent.ToolDeclaration{
+			Name:                tool.Name,
+			Description:         tool.Description,
+			Parameters:          tool.Parameters,
+			OutputSchema:        tool.OutputSchema,
+			ConstrainedSampling: tool.ConstrainedSampling,
+		}
+		canonical, err := canonicalJSON(declaration)
+		if err != nil {
+			return "", fmt.Errorf("%w: dynamic tool declaration %q is not durable: %v", ErrInvalidCheckpoint, name, err)
+		}
+		digest := sha256.Sum256(canonical)
+		return hex.EncodeToString(digest[:]), nil
+	}
+	return "", fmt.Errorf("%w: dynamic tool %q not present in resolved declarations", ErrInvalidCheckpoint, name)
+}
+
 // Keep the original v1 serialization byte-for-byte for existing checkpoints.
 // Live matching uses canonical equality; hash only when persisting an interrupt,
 // validating a loaded digest, or matching a legacy partial decision.
 func (binding approvalBinding) legacyDigest() string {
+	if binding.declarationDigest != "" {
+		input := struct {
+			Domain             string          `json:"domain"`
+			DefinitionVersion  string          `json:"definition_version"`
+			DeclarationDigest  string          `json:"declaration_digest"`
+			ToolCallID         string          `json:"tool_call_id"`
+			OriginalToolCallID string          `json:"original_tool_call_id"`
+			ToolName           string          `json:"tool_name"`
+			RawArguments       json.RawMessage `json:"raw_arguments"`
+			Arguments          json.RawMessage `json:"arguments"`
+		}{
+			Domain:             "pi-go.agent.tool-approval.dynamic.v1",
+			DefinitionVersion:  binding.definitionVersion,
+			DeclarationDigest:  binding.declarationDigest,
+			ToolCallID:         binding.toolCallID,
+			OriginalToolCallID: binding.originalToolCallID,
+			ToolName:           binding.toolName,
+			RawArguments:       json.RawMessage(binding.rawArguments),
+			Arguments:          json.RawMessage(binding.arguments),
+		}
+		payload, _ := json.Marshal(input)
+		digest := sha256.Sum256(payload)
+		return hex.EncodeToString(digest[:])
+	}
 	input := struct {
 		Domain             string          `json:"domain"`
 		DefinitionVersion  string          `json:"definition_version"`
@@ -658,8 +814,9 @@ func newStoredInterrupts(approvals []pendingApproval) ([]storedInterrupt, error)
 				Message: message,
 				Tool:    cloneApprovalRequest(approval.request),
 			},
-			Digest: digest,
-			bound:  boundApproval{digest: digest, binding: approval.binding},
+			Digest:                digest,
+			ToolDeclarationDigest: approval.binding.declarationDigest,
+			bound:                 boundApproval{digest: digest, binding: approval.binding},
 		})
 	}
 	return interrupts, nil
