@@ -4776,3 +4776,11 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 - Added `"waiting_approval"` as a first-class worker outcome/report/task status in `superagent` (`types.go`, `superagent.go`, `progress.go`, `watchdog.go`, `execution_metrics.go`).
 - Added regressions in `agent/checkpoint/dynamic_tools_test.go` and `superagent/approval_status_test.go`; verified with `go test -race ./agent ./agent/checkpoint ./superagent` and `go vet ./agent/... ./superagent/...`.
 - Prepared minor release `v0.29.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.29.0.md).
+
+## 2026-12-25 Pre-dispatch steering, loop/budget guards, TurnContext freeze, ExecutionEvent, and release v0.30.0
+
+- Added opt-in `AgentDefinition.SteerBeforeToolDispatch`, `RunLimits` (`ErrRunBudgetExceeded`), `LoopGuard` (`ErrRepeatedToolCallLoop`), and `ToolResolver`-preserving `SystemPrompt`/`Messages` updates on `AgentLoopTurnUpdate` (`agent/types.go`, `errors.go`, `definition.go`, `options.go`, `engine.go`, `harness_guards_test.go`).
+- Added frozen per-turn dynamic context storage and prefix-stable replay in `agent/session/turn_context.go` (`AppendTurnContext`, `TurnContexts`, `ContextWithTurnContexts`, `turn_context_test.go`) on top of standard v2 JSONL logs.
+- Added trusted-host `superagent.ExecutionEvent` and `Job.ObserveExecution` (`superagent/types.go`, `pi_adapter.go`, `execution_event_test.go`) exposing payload-free `turn_start`/`model_step`/`tool_start`/`tool_end`/`turn_end` telemetry with `ModelStepUsage`.
+- Verified with `-race` tests across `./agent`, `./agent/checkpoint`, `./agent/turnloop`, `./agent/session`, and `./superagent`, plus `go vet ./agent/... ./superagent/...`.
+- Prepared minor release `v0.30.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.30.0.md).

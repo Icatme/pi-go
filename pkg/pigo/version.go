@@ -1,4 +1,4 @@
 package pigo
 
 // Version is the current package version.
-const Version = "0.29.0"
+const Version = "0.30.0"
