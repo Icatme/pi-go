@@ -4761,3 +4761,10 @@ The same follow-up documents exectools host-owned `ExecutionModeSequential` for 
 
 - Updated the root license and README badge and terms using the [MITNC-1.0 template](https://github.com/the-shop/mitnc/blob/main/LICENSE). Preserved the full Pi AI MIT notice in the root license and left the QuickJS notices unchanged.
 - Compared the project terms with the template after substituting the copyright holder. Verified the Pi AI notice against the local upstream license, checked the README links and ran `git diff --check`. No Go code changed.
+
+## 2026-12-25 Standardize agent Usage, model step telemetry, and release v0.28.0
+
+- Added `agent.Usage` (`Message.Usage`) and credential-free `agent.ModelStepUsage` (`AgentEvent.StepUsage`, `AgentTurnContext.StepUsage`) in `agent/types.go`, propagated `pigo.AssistantMessage.Usage` (including cache read/write tokens) in `agent/pigo_stream_model.go`, and wired step timing, cloning, and `RunID` stamping across `agent/engine.go`, `agent/turn_hooks.go`, and `agent/runner.go`.
+- Added unit tests in `agent/usage_test.go` covering reported/unreported/negative usage, multi-step telemetry, clone isolation, and credential exclusion.
+- Verified with `go test -race ./agent/... ./superagent/...` and `go vet ./agent/... ./superagent/...`.
+- Prepared minor release `v0.28.0`: updated `pkg/pigo/version.go`, `examples/go.mod`, and [release notes](releases/v0.28.0.md).
