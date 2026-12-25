@@ -587,6 +587,7 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 	runStartedAt := time.Now()
 	var cumulativeTotalTokens, cumulativeInputTokens int64
 	failedToolCalls := make(map[string]int)
+	var identicalToolCalls identicalToolCallTracker
 	lastCompletedTurn := executionState.completedTurn
 	explicitContinuation := false
 	prepareNextTurn := executionState.prepareNextTurn
@@ -667,6 +668,9 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 			}
 			runtimeState.turnEnded = false
 			firstTurn = false
+			if !firstTurn && len(pendingMessages) > 0 {
+				identicalToolCalls.reset()
+			}
 			appended := appendMessagesWithEvents(snapshot, pendingMessages, emit)
 			newMessages = append(newMessages, appended...)
 			transcript = append(transcript, cloneMessages(appended)...)
@@ -814,8 +818,13 @@ func (e *Engine) runLoop(ctx context.Context, definition AgentDefinition, snapsh
 				return snapshot, newMessages, err
 			}
 			var loopGuardErr error
-			if err == nil && !preSteeredUsed && assistantMessage.StopReason != StopReasonLength && resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls > 0 {
-				loopGuardErr = trackRepeatedFailedToolCalls(failedToolCalls, assistantMessage.ToolCalls, toolBatch.messages, resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls)
+			if err == nil && !preSteeredUsed && assistantMessage.StopReason != StopReasonLength {
+				if resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls > 0 {
+					loopGuardErr = trackRepeatedFailedToolCalls(failedToolCalls, assistantMessage.ToolCalls, toolBatch.messages, resolvedDefinition.LoopGuard.MaxRepeatedFailedCalls)
+				}
+				if loopGuardErr == nil && resolvedDefinition.LoopGuard.MaxRepeatedIdenticalCalls > 0 {
+					loopGuardErr = identicalToolCalls.track(assistantMessage.ToolCalls, toolBatch.messages, resolvedDefinition.LoopGuard.MaxRepeatedIdenticalCalls)
+				}
 			}
 			turnContext := AgentTurnContext{
 				Message: cloneMessage(assistantMessage), ToolResults: cloneMessages(toolBatch.messages),
@@ -1857,6 +1866,127 @@ func canonicalFailedToolCallKey(call ToolCall) string {
 		}
 	}
 	return call.Name + "\x00" + string(raw)
+}
+
+type identicalToolCallTracker struct {
+	last string
+	run  int
+}
+
+func (t *identicalToolCallTracker) reset() {
+	t.last = ""
+	t.run = 0
+}
+
+func (t *identicalToolCallTracker) track(calls []ToolCall, toolMessages []Message, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	for i, call := range calls {
+		if i >= len(toolMessages) {
+			break
+		}
+		payload := toolMessages[i].ToolResult
+		if payload == nil || payload.Provenance != "" {
+			continue
+		}
+		key := canonicalIdenticalToolCallKey(call, payload)
+		if key == t.last {
+			t.run++
+		} else {
+			t.last = key
+			t.run = 1
+		}
+		if t.run >= limit {
+			return fmt.Errorf("%w: tool %q repeated %d consecutive times with identical result", ErrRepeatedToolCallLoop, call.Name, t.run)
+		}
+	}
+	return nil
+}
+
+func canonicalIdenticalToolCallKey(call ToolCall, payload *ToolResultPayload) string {
+	state := "ok"
+	if payload.IsError {
+		state = "err"
+	}
+	return canonicalFailedToolCallKey(call) + "\x00" + state + "\x00" + canonicalToolResultFingerprint(payload)
+}
+
+func canonicalToolResultFingerprint(payload *ToolResultPayload) string {
+	var b strings.Builder
+	for i, part := range payload.Content {
+		if i > 0 {
+			b.WriteByte('\x1f')
+		}
+		b.WriteString(string(part.Type))
+		b.WriteByte(':')
+		switch part.Type {
+		case PartTypeText:
+			b.WriteString(normalizeVolatileJSONText(part.Text))
+		default:
+			b.WriteString(part.MIMEType)
+			b.WriteByte(':')
+			sum := sha256.Sum256([]byte(part.Data))
+			b.WriteString(fmt.Sprintf("%x", sum[:8]))
+		}
+	}
+	return b.String()
+}
+
+func normalizeVolatileJSONText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
+		return trimmed
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return trimmed
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return trimmed
+	}
+	cleaned := stripVolatileResultFields(parsed)
+	encoded, err := json.Marshal(cleaned)
+	if err != nil {
+		return trimmed
+	}
+	return string(encoded)
+}
+
+func stripVolatileResultFields(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			if isVolatileToolResultKey(k) {
+				continue
+			}
+			out[k] = stripVolatileResultFields(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = stripVolatileResultFields(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func isVolatileToolResultKey(key string) bool {
+	switch key {
+	case "durationMs", "duration_ms", "elapsedMs", "elapsed_ms", "latencyMs", "latency_ms",
+		"finishedAt", "finished_at", "startedAt", "started_at",
+		"capturedAt", "captured_at", "captured_as_of",
+		"expiresAt", "expires_at", "next_page_expires_at",
+		"timestamp", "request_id", "requestId", "trace_id", "traceId":
+		return true
+	}
+	return false
 }
 
 type turnOverrides struct {

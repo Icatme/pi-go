@@ -57,7 +57,7 @@ func (d AgentDefinition) Validate() (AgentDefinition, error) {
 	if d.RunLimits.MaxTotalTokens < 0 || d.RunLimits.MaxInputTokens < 0 || d.RunLimits.MaxDuration < 0 {
 		return AgentDefinition{}, ErrRunBudgetExceeded
 	}
-	if d.LoopGuard.MaxRepeatedFailedCalls < 0 {
+	if d.LoopGuard.MaxRepeatedFailedCalls < 0 || d.LoopGuard.MaxRepeatedIdenticalCalls < 0 {
 		return AgentDefinition{}, ErrRepeatedToolCallLoop
 	}
 	if d.ThinkingLevel == "" {

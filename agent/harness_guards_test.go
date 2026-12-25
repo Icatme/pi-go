@@ -306,3 +306,155 @@ func TestSteerBeforeToolDispatchPreservesInputOnEarlyReturn(t *testing.T) {
 		})
 	}
 }
+
+func TestLoopGuardStopsRepeatedIdenticalSuccessfulToolCalls(t *testing.T) {
+	t.Run("stagnant_ignores_volatile_fields", func(t *testing.T) {
+		var attempts atomic.Int32
+		model := StreamFunc(func(_ context.Context, _ ModelRequest) (AssistantStream, error) {
+			n := attempts.Load()
+			return &usageTestAssistantStream{message: Message{
+				Role:       RoleAssistant,
+				StopReason: StopReasonToolUse,
+				ToolCalls:  []ToolCall{{ID: "poll-" + string(rune('a'+n)), Name: "status", Arguments: json.RawMessage(`{"id":"job-1"}`)}},
+			}}, nil
+		})
+		runner, err := NewRunner(AgentDefinition{
+			Model:     model,
+			MaxTurns:  10,
+			LoopGuard: LoopGuard{MaxRepeatedIdenticalCalls: 3},
+			Tools: []ToolDefinition{{
+				Name:       "status",
+				Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}},
+				Execute: func(context.Context, ToolExecutionContext) (ToolResult, error) {
+					n := attempts.Add(1)
+					payload, _ := json.Marshal(map[string]any{
+						"status":         "running",
+						"durationMs":     n * 10,
+						"captured_as_of": time.Now().Add(time.Duration(n) * time.Second).Format(time.RFC3339),
+						"request_id":     "req-" + string(rune('0'+n)),
+					})
+					return ToolResult{Content: []Part{NewTextPart(string(payload))}}, nil
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := runner.Run(t.Context(), AgentSnapshot{}, []Message{NewUserTextMessage("check status")})
+		for range stream.Events() {
+		}
+		_, err = stream.Wait()
+		if !errors.Is(err, ErrRepeatedToolCallLoop) || attempts.Load() != 3 {
+			t.Fatalf("err=%v attempts=%d, want ErrRepeatedToolCallLoop after 3", err, attempts.Load())
+		}
+	})
+
+	t.Run("changing_output_is_allowed", func(t *testing.T) {
+		var attempts atomic.Int32
+		model := StreamFunc(func(_ context.Context, _ ModelRequest) (AssistantStream, error) {
+			n := attempts.Load()
+			if n >= 4 {
+				return &usageTestAssistantStream{message: Message{
+					Role:       RoleAssistant,
+					StopReason: StopReasonStop,
+					Parts:      []Part{NewTextPart("done")},
+				}}, nil
+			}
+			return &usageTestAssistantStream{message: Message{
+				Role:       RoleAssistant,
+				StopReason: StopReasonToolUse,
+				ToolCalls:  []ToolCall{{ID: "poll-" + string(rune('a'+n)), Name: "status", Arguments: json.RawMessage(`{"id":"job-1"}`)}},
+			}}, nil
+		})
+		runner, err := NewRunner(AgentDefinition{
+			Model:     model,
+			MaxTurns:  10,
+			LoopGuard: LoopGuard{MaxRepeatedIdenticalCalls: 3},
+			Tools: []ToolDefinition{{
+				Name:       "status",
+				Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}},
+				Execute: func(context.Context, ToolExecutionContext) (ToolResult, error) {
+					n := attempts.Add(1)
+					payload, _ := json.Marshal(map[string]any{"progress": n * 25})
+					return ToolResult{Content: []Part{NewTextPart(string(payload))}}, nil
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := runner.Run(t.Context(), AgentSnapshot{}, []Message{NewUserTextMessage("poll")})
+		for range stream.Events() {
+		}
+		if _, err := stream.Wait(); err != nil {
+			t.Fatalf("unexpected error for changing poll output: %v", err)
+		}
+		if attempts.Load() != 4 {
+			t.Fatalf("attempts=%d want 4", attempts.Load())
+		}
+	})
+
+	t.Run("steering_resets_consecutive_count", func(t *testing.T) {
+		var attempts atomic.Int32
+		var steered atomic.Bool
+		model := StreamFunc(func(_ context.Context, _ ModelRequest) (AssistantStream, error) {
+			n := attempts.Load()
+			if n >= 3 {
+				return &usageTestAssistantStream{message: Message{
+					Role:       RoleAssistant,
+					StopReason: StopReasonStop,
+					Parts:      []Part{NewTextPart("done after steer")},
+				}}, nil
+			}
+			return &usageTestAssistantStream{message: Message{
+				Role:       RoleAssistant,
+				StopReason: StopReasonToolUse,
+				ToolCalls:  []ToolCall{{ID: "poll-" + string(rune('a'+n)), Name: "status", Arguments: json.RawMessage(`{"id":"job-1"}`)}},
+			}}, nil
+		})
+		runner, err := NewRunner(AgentDefinition{
+			Model:     model,
+			MaxTurns:  10,
+			LoopGuard: LoopGuard{MaxRepeatedIdenticalCalls: 3},
+			Tools: []ToolDefinition{{
+				Name:       "status",
+				Parameters: map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}},
+				Execute: func(context.Context, ToolExecutionContext) (ToolResult, error) {
+					if attempts.Add(1) == 2 {
+						steered.Store(true)
+					}
+					return ToolResult{Content: []Part{NewTextPart(`{"status":"same"}`)}}, nil
+				},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := runner.RunWithHooks(t.Context(), AgentSnapshot{}, []Message{NewUserTextMessage("poll")}, LoopHooks{
+			GetSteeringMessages: func(context.Context) ([]Message, error) {
+				if steered.Swap(false) {
+					return []Message{NewUserTextMessage("check one more time")}, nil
+				}
+				return nil, nil
+			},
+		})
+		for range stream.Events() {
+		}
+		if _, err := stream.Wait(); err != nil {
+			t.Fatalf("unexpected error after steering reset: %v", err)
+		}
+		if attempts.Load() != 3 {
+			t.Fatalf("attempts=%d want 3", attempts.Load())
+		}
+	})
+
+	t.Run("negative_limit_rejected", func(t *testing.T) {
+		_, err := NewRunner(AgentDefinition{
+			Model:     StreamFunc(func(context.Context, ModelRequest) (AssistantStream, error) { return nil, nil }),
+			LoopGuard: LoopGuard{MaxRepeatedIdenticalCalls: -1},
+		})
+		if !errors.Is(err, ErrRepeatedToolCallLoop) {
+			t.Fatalf("err=%v want ErrRepeatedToolCallLoop", err)
+		}
+	})
+}

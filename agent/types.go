@@ -596,10 +596,11 @@ type RunLimits struct {
 	MaxDuration    time.Duration `json:"max_duration_ns,omitempty"`
 }
 
-// LoopGuard detects and stops repeated failing tool calls within one run.
-// Zero fields disable the corresponding check.
+// LoopGuard detects and stops repeated failing or stagnant identical tool calls
+// within one run. Zero fields disable the corresponding check.
 type LoopGuard struct {
-	MaxRepeatedFailedCalls int `json:"max_repeated_failed_calls,omitempty"`
+	MaxRepeatedFailedCalls    int `json:"max_repeated_failed_calls,omitempty"`
+	MaxRepeatedIdenticalCalls int `json:"max_repeated_identical_calls,omitempty"`
 }
 
 // AgentLoopTurnUpdate replaces selected state used by the next turn. A nil
